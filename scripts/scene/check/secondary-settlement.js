@@ -64,7 +64,7 @@ module.exports.run = async function run({ browser }) {
       await p.locator('textarea[wire\\:model="costImportRaw"]').fill('00가1121 탁송 150,000\n00가1122 탁송 120,000');
       await p.locator('button[wire\\:click="parseCostImport"]').click();
       await L.expectText(p, '매칭 2대', '「매칭 2대」');
-      for (const t of ['현재', '새 금액']) await L.expectText(p, t, `미리보기 「${t}」`);
+      for (const t of ['현재', '이번 파일', '결과(기존+이번)']) await L.expectText(p, t, `미리보기 「${t}」`);
       // 새 금액은 글자가 아니라 고칠 수 있는 입력칸 값(콤마 없음)으로 나온다
       const vals = await p.locator('div[role="dialog"], .fixed').locator('input[type="text"], input:not([type])').evaluateAll((els) => els.map((e) => e.value.replace(/[^0-9]/g, '')));
       for (const want of ['150000', '120000']) if (!vals.includes(want)) throw new Error(`미리보기 새 금액 칸에 ${want} 없음(${vals.filter(Boolean).slice(0, 6).join(',')})`);

@@ -110,6 +110,28 @@ class GuideSceneFixtureSeeder extends Seeder
     /** bulk-shipping-dates 씬이 채우는 칸 — 비워야 「적용 2대」·「기입 2대」가 나온다 */
     private const BULK_COLUMNS = ['shipping_date', 'eta_date', 'vessel_name', 'export_declaration_number', 'container_number'];
 
+    /** 정산 처리 화면을 여는 씬 계정 — leaver-domestic-payout · monthly-payout · secondary-settlement · ledger-readjust */
+    private const SETTLEMENT_SCENE_EMAILS = ['guide.manager@car-erp.test', 'finance@car-erp.test', 'boss@car-erp.test', 'holddemo.bujang@car-erp.test', 'holddemo.sangmu@car-erp.test'];
+
+    /** 지정이 저장돼 있을 때만 씬 계정을 더한다 — 미저장(종전 그대로)이면 손대지 않고, 이미 고른 사람은 빼지 않는다. */
+    private function ensureSettlementViewers(): string
+    {
+        $ids = \App\Models\Setting::settlementViewerIds();
+        if ($ids === null) {
+            return '정산 처리 볼 사람: 미저장 — 그대로';
+        }
+        $add = \App\Models\User::whereIn('email', self::SETTLEMENT_SCENE_EMAILS)->get()
+            ->filter(fn ($u) => $u->canAccessSettlement())->pluck('id')->all();
+        $merged = array_values(array_unique(array_merge($ids, $add)));
+        if (count($merged) === count($ids)) {
+            return '정산 처리 볼 사람: 씬 계정 이미 포함';
+        }
+        \App\Models\Setting::query()->updateOrCreate(['key' => 'settlement_viewers'], ['value' => json_encode($merged), 'type' => 'string']);
+        \App\Models\Setting::flushRiskParamMemo();
+
+        return '정산 처리 볼 사람: 씬 계정 '.(count($merged) - count($ids)).'명 더함';
+    }
+
     public function run(): void
     {
         if (! app()->environment('local')) {
@@ -138,6 +160,8 @@ class GuideSceneFixtureSeeder extends Seeder
         $out = [];
         // ── 2단계 한 바퀴: 전용 차를 통째로 지운다 — vehicle-register 가 매번 새로 등록한다 ──
         $out[] = $this->resetLoop();
+        // ── 「정산 처리」 볼 사람 지정(11-28) — 로컬에 지정이 저장돼 있으면 씬 계정이 화면에서 막힌다(11-30 재실행에서 4장 실패) ──
+        $out[] = $this->ensureSettlementViewers();
         // ── board 점검(board 러너가 이어서 돈다): 계정 준비 + 지난번 board 점검이 ERP 에 만든 행 되돌리기 ──
         $out[] = $this->ensureBoardCheckAccount();
         $out[] = $this->resetBoardCheck();
