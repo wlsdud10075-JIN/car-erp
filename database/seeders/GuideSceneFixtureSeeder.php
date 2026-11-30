@@ -162,6 +162,10 @@ class GuideSceneFixtureSeeder extends Seeder
         $out[] = $this->resetLoop();
         // ── 「정산 처리」 볼 사람 지정(11-28) — 로컬에 지정이 저장돼 있으면 씬 계정이 화면에서 막힌다(11-30 재실행에서 4장 실패) ──
         $out[] = $this->ensureSettlementViewers();
+        // ── 명세서 기입 중복 차단(11-26) — 지난 점검이 올린 것과 같은 명세서라 「이미 올린 파일」로 막힌다(11-30 두 번째 실행에서 secondary-settlement 실패) → 로컬 지문 목록을 비운다 ──
+        $cleared = \App\Models\Setting::query()->where('key', 'like', 'cost_import_fingerprints_%')->delete();
+        \App\Models\Setting::flushRiskParamMemo();
+        $out[] = "명세서 기입 지문 목록 {$cleared}건 비움";
         // ── board 점검(board 러너가 이어서 돈다): 계정 준비 + 지난번 board 점검이 ERP 에 만든 행 되돌리기 ──
         $out[] = $this->ensureBoardCheckAccount();
         $out[] = $this->resetBoardCheck();
