@@ -224,6 +224,9 @@ class BulkVehicleDocumentService
         //    이미 번호가 있는 차는 건드리지 않는다(일괄은 여러 대라 덮어쓰기를 열지 않는다 — 단건 패널은 바뀐 것을 보여 주고 바꾼다).
         //    읽지 못하는 파일(그림·스캔)은 대조 근거가 없어 종전대로 올린다.
         $declRead = $type === 'export_declaration' ? ExportDeclarationReader::fromUpload($file) : null;
+        // 🚢 B/L 이면 번호를 읽어 둔다 (jin 2026-11-30 «B/L 번호만 들어가면 돼»). 이 차 차대번호가 B/L 에 있고 번호 칸이 빈 차에만 넣는다.
+        //    필증과 달리 **파일을 붙일지는 가르지 않는다** — 차대번호가 ERP 에 없거나 다르게 적힌 차의 B/L 이 막히지 않게(종전 동작 그대로, 미리보기가 경고만 한다).
+        $blRead = $type === 'bl' ? BlNumberReader::fromUpload($file) : null;
 
         $applied = 0;
         $skipped = [];
@@ -242,6 +245,10 @@ class BulkVehicleDocumentService
                 if ($declRead['number'] !== null && blank($vehicle->export_declaration_number)) {
                     $extra['export_declaration_number'] = $declRead['number'];
                 }
+            }
+            if ($blRead !== null && $blRead['number'] !== null && blank($vehicle->bl_number)
+                && BlNumberReader::check($blRead, $vehicle->nice_reg_vin)['status'] === 'match') {
+                $extra['bl_number'] = $blRead['number'];
             }
             $result = $this->writeOne($vehicle, $cfg, $type, $open, $ext, $by, $replaceExisting, $reason, $setFlag, $extra);
             if ($result === null) {
