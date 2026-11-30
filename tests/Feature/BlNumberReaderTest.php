@@ -85,9 +85,10 @@ class BlNumberReaderTest extends TestCase
         $this->assertSame(['SEL2000001', 'CMA'], [$cma['number'], $cma['carrier']]);
         $this->assertNull(BlNumberReader::fromText("SEL2000001\nWAYBILL NUMBER"), '선사 표시가 없으면 넣지 않는다');
 
-        // HMM — 문서엔 `B/L No. HDMU` 와 번호가 따로 찍힌다. 실무가 적는 모양(HDMU 없이) 그대로.
+        // HMM — 문서엔 `B/L No. HDMU` 와 번호가 따로 찍힌다. 붙여서 넣는다(jin 2026-11-30 «HDMUSELE 가 맞대»).
         $hmm = BlNumberReader::fromText("SEA WAYBILL\nBooking No.\tB/L No. HDMU\nSELE90000001\tSELE90000001\nHDMU\nSELE90000001\nTCLU1234567");
-        $this->assertSame(['SELE90000001', 'HMM'], [$hmm['number'], $hmm['carrier']]);
+        $this->assertSame(['HDMUSELE90000001', 'HMM'], [$hmm['number'], $hmm['carrier']]);
+        $this->assertSame('HDMUSELE90000001', BlNumberReader::fromText("B/L No. HDMUSELE90000001\nTCLU1234567")['number'], '붙어서 찍힌 문서도 같은 번호');
     }
 
     public function test_ambiguous_or_non_bl_text_fills_nothing(): void
