@@ -154,6 +154,9 @@ new #[Layout('components.layouts.app')] class extends Component {
     /** 📄 일괄 필증 대조 결과(저장 전) — {number, counts{match,mismatch,other_vehicle,amount_unknown}, rows[], can_fix_amount}. 비면 상자 없음. */
     public array $bulkDeclCheck = [];
 
+    /** 🚢 일괄 업로드에서 고른 B/L 의 번호 확인(저장 전) — 번호 · 넣을 차 · B/L 에 없는 차 · 번호가 다른 차. */
+    public array $bulkBlCheck = [];
+
     /** 🚫 이번 일괄 업로드에서 뺀 차 id(「선택에서 빼기」). 창을 열거나 닫거나 종류를 바꾸면 비운다. */
     public array $bulkDocExcludeIds = [];
 
@@ -1745,6 +1748,9 @@ new #[Layout('components.layouts.app')] class extends Component {
     public $exportDeclarationDocFile = null;
     /** 📄 필증 확인 결과(파일을 고른 순간 읽는다, 저장 전) — ExportDeclarationReader::check 모양 + number_note. 비면 상자 없음. */
     public array $declCheck = [];
+
+    /** 🚢 B/L 파일을 고른 순간의 번호 확인 결과(차량 창) — 비어 있으면 안 그린다. */
+    public array $blCheck = [];
     public $blDocFile                = null;
     public $checkbillFile            = null;   // 체크빌(B/L 발급 전 확인용, jin 2026-07-18)
 
@@ -3043,6 +3049,7 @@ new #[Layout('components.layouts.app')] class extends Component {
         $this->bulkDocMixedAck = false;
         $this->bulkDocReason = '';
         $this->bulkDeclCheck = [];
+        $this->bulkBlCheck = [];
         $this->bulkDocExcludeIds = [];
         $this->bulkDocOpen = true;
         unset($this->bulkDocPreview);
@@ -3054,6 +3061,7 @@ new #[Layout('components.layouts.app')] class extends Component {
         $this->bulkDocFile = null;
         $this->bulkDocFiles = [];
         $this->bulkDeclCheck = [];
+        $this->bulkBlCheck = [];
         $this->bulkDocExcludeIds = [];
         unset($this->bulkDocPreview);
     }
@@ -3066,6 +3074,12 @@ new #[Layout('components.layouts.app')] class extends Component {
     public function updatedBulkDocFile(): void
     {
         $this->bulkDeclCheck = [];
+        $this->bulkBlCheck = [];
+        if ($this->bulkDocType === 'bl') {
+            $this->checkBulkBlFile();
+
+            return;
+        }
         if ($this->bulkDocType !== 'export_declaration' || ! ($this->bulkDocFile instanceof \Illuminate\Http\UploadedFile)) {
             return;
         }
@@ -3086,6 +3100,33 @@ new #[Layout('components.layouts.app')] class extends Component {
         }
         $this->bulkDeclCheck = ['number' => $read['number'] ?? implode(', ', $read['numbers']), 'counts' => $counts, 'rows' => $rows,
             'can_fix_amount' => (bool) auth()->user()?->canEditVehicleFinancialFields()];
+    }
+
+    /**
+     * 🚢 일괄 업로드에서 B/L 을 고르면 번호를 읽어 저장 전에 보여 준다 (jin 2026-11-30 «B/L 번호만 들어가면 돼»).
+     *   넣는 차 = 이 차 차대번호가 B/L 에 있고 번호 칸이 빈 차(저장 때 BulkVehicleDocumentService::applyShared 가 같은 판정으로 넣는다).
+     *   B/L 에 없는 차 · 이미 다른 번호가 적힌 차는 번호를 안 넣고 줄로 알려 준다 — 파일을 붙일지는 종전대로 사람이 정한다(「빼기」).
+     */
+    private function checkBulkBlFile(): void
+    {
+        $read = $this->bulkDocFile instanceof \Illuminate\Http\UploadedFile ? \App\Services\BlNumberReader::fromUpload($this->bulkDocFile) : null;
+        if ($read === null) {
+            return;
+        }
+        $counts = ['fill' => 0, 'same' => 0, 'other_vehicle' => 0, 'different' => 0, 'no_vin' => 0];
+        $rows = [];
+        foreach (Vehicle::whereIn('id', $this->bulkDocTargetIds())->orderBy('vehicle_number')->get() as $v) {
+            $status = \App\Services\BlNumberReader::check($read, $v->nice_reg_vin)['status'];
+            $have = trim((string) $v->bl_number);
+            if ($status === 'match') {
+                $status = $have === '' ? 'fill' : ($read['number'] !== null && $have === $read['number'] ? 'same' : 'different');
+            }
+            $counts[$status]++;
+            if (in_array($status, ['other_vehicle', 'different', 'no_vin'], true)) {
+                $rows[] = ['id' => $v->id, 'number' => (string) $v->vehicle_number, 'status' => $status, 'have' => $have];
+            }
+        }
+        $this->bulkBlCheck = ['number' => $read['number'], 'numbers' => $read['numbers'], 'counts' => $counts, 'rows' => $rows];
     }
 
     /** 일괄 업로드가 실제로 손댈 차 — 화면 선택 + (켜져 있으면) 같은 번호 선택 밖 − 「선택에서 빼기」 한 차. 미리보기·저장이 같이 쓴다. */
@@ -3149,6 +3190,7 @@ new #[Layout('components.layouts.app')] class extends Component {
         $this->bulkDocFile = null;
         $this->bulkDocFiles = [];
         $this->bulkDeclCheck = [];
+        $this->bulkBlCheck = [];
         $this->bulkDocExcludeIds = [];
         $this->bulkDocSetFlag = $this->bulkDocFlagDefault($this->bulkDocType);
         unset($this->bulkDocPreview);
@@ -5512,6 +5554,7 @@ new #[Layout('components.layouts.app')] class extends Component {
         $this->deregistration_document_path     = $v->deregistration_document     ?? '';
         $this->export_declaration_document_path = $v->export_declaration_document ?? '';
         $this->declCheck = [];
+        $this->blCheck = [];
         $this->bl_document_path                 = $v->bl_document                 ?? '';
         $this->checkbill_document_path          = $v->checkbill_document          ?? '';
         $this->deregistrationDocFile = $this->exportDeclarationDocFile = $this->blDocFile = $this->checkbillFile = null;
@@ -6208,6 +6251,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     public function removeBlDoc(): void
     {
         $this->clearBlDoc = true;
+        $this->blCheck = [];
         $this->blDocFile = null;
         $this->bl_document_path = '';
     }
@@ -6374,6 +6418,44 @@ new #[Layout('components.layouts.app')] class extends Component {
     {
         if ($this->blDocFile !== null) {
             $this->clearBlDoc = false;
+        }
+        $this->checkBlFile();
+    }
+
+    /**
+     * 🚢 B/L 파일을 고른 순간 번호를 읽는다 (jin 2026-11-30 «B/L 번호만 들어가면 돼»).
+     *   - 번호 칸이 비어 있으면 채운다. 이미 적힌 번호는 **바꾸지 않는다** — 다르면 무엇이 다른지만 보여 준다.
+     *   - 이 차 차대번호가 B/L 에 없으면 넣지 않고 「다른 차의 B/L」 경고.
+     *   읽지 못하는 파일(그림 · 규칙이 없는 선사)은 아무것도 안 한다 — 종전처럼 사람이 넣는다.
+     */
+    private function checkBlFile(): void
+    {
+        $this->blCheck = [];
+        $read = $this->blDocFile instanceof \Illuminate\Http\UploadedFile ? \App\Services\BlNumberReader::fromUpload($this->blDocFile) : null;
+        if ($read === null) {
+            return;
+        }
+        $check = \App\Services\BlNumberReader::check($read, $this->nice_reg_vin);
+        $check['vin_tail'] = substr(trim($this->nice_reg_vin), -6);
+        $prev = trim($this->bl_number);
+        if ($check['status'] === 'other_vehicle') {
+            $check['note'] = 'other_vehicle';
+        } elseif ($check['number'] === null) {
+            $check['note'] = 'many';
+        } elseif ($prev === $check['number']) {
+            $check['note'] = 'same';
+        } elseif ($prev !== '') {
+            $check['note'] = 'different';
+            $check['have'] = $prev;
+        } else {
+            $this->bl_number = $check['number'];
+            $check['note'] = 'filled';
+        }
+        $this->blCheck = $check;
+        if ($check['note'] === 'filled') {
+            $this->dispatch('notify', type: 'success', message: __('vehicle.bl_check.filled', ['number' => $check['number']]));
+        } elseif ($check['note'] === 'other_vehicle') {
+            $this->dispatch('notify', type: 'error', message: __('vehicle.bl_check.toast_other'));
         }
     }
 
@@ -12151,6 +12233,23 @@ function vehicleColumnsToggle(columns, serverKnows) {
                         accept=".jpg,.jpeg,.png,.gif,.webp,.bmp,.pdf,.xlsx,.xls,.csv,.docx,.doc,.hwp,.hwpx,.pptx,.ppt,.txt,.zip">
                     @if($blDocFile)
                     <p class="mt-1 break-all text-xs text-gray-700">📄 {{ $blDocFile->getClientOriginalName() }} <span class="text-gray-400">{{ __('vehicle.panel.before_save') }}</span></p>
+                    @if($blCheck !== [])
+                        @php
+                            $blc = $blCheck;
+                            $blcBox = match ($blc['note']) {
+                                'filled', 'same' => 'border-emerald-200 bg-emerald-50 text-emerald-700',
+                                'other_vehicle' => 'border-red-200 bg-red-50 text-red-700',
+                                default => 'border-amber-200 bg-amber-50 text-amber-800',
+                            };
+                        @endphp
+                        <div class="mt-2 rounded border px-3 py-2 text-xs {{ $blcBox }}" data-bl-check="{{ $blc['note'] }}">
+                            <p class="font-semibold">🚢 {{ __('vehicle.bl_check.title') }}</p>
+                            <p class="mt-0.5">{{ __('vehicle.bl_check.'.$blc['note'], ['number' => $blc['number'] ?? '', 'have' => $blc['have'] ?? '', 'vin' => $blc['vin_tail']]) }}</p>
+                            @if($blc['status'] === 'no_vin' && $blc['note'] !== 'many')
+                                <p class="mt-0.5 text-[11px] opacity-80">{{ __('vehicle.bl_check.no_vin') }}</p>
+                            @endif
+                        </div>
+                    @endif
                     @elseif($bl_document_path)
                     <div class="mt-1 flex items-center gap-3">
                         <a href="{{ \App\Support\VehicleDocUrl::for($bl_document_path) }}" target="_blank"
@@ -13411,6 +13510,30 @@ function vehicleColumnsToggle(columns, serverKnows) {
                     </div>
                 @endforeach
                 <p class="mt-1 text-[11px] opacity-80">{{ __('vehicle.decl_check.bulk_fill_note') }}</p>
+            </div>
+        @endif
+        {{-- 🚢 B/L 번호 확인 (jin 2026-11-30) — 저장 전. 번호는 「B/L 에 이 차가 있고 번호 칸이 빈 차」에만 들어간다. --}}
+        @if($bulkBlCheck !== [])
+            @php
+                $bb = $bulkBlCheck['counts'];
+                $bbBox = $bb['other_vehicle'] > 0 ? 'border-red-200 bg-red-50 text-red-700'
+                    : (($bb['different'] + $bb['no_vin']) > 0 || $bulkBlCheck['number'] === null ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-emerald-200 bg-emerald-50 text-emerald-700');
+            @endphp
+            <div class="mt-2 max-h-48 overflow-y-auto rounded border px-3 py-2 text-xs {{ $bbBox }}" data-bulk-bl-check>
+                @if($bulkBlCheck['number'] === null)
+                    <p class="font-semibold">🚢 {{ __('vehicle.bl_check.bulk_many', ['numbers' => implode(', ', $bulkBlCheck['numbers'])]) }}</p>
+                @else
+                    <p class="font-semibold">🚢 {{ __('vehicle.bl_check.bulk_title', ['number' => $bulkBlCheck['number']]) }}</p>
+                    <p class="mt-0.5">{{ __('vehicle.bl_check.bulk_summary', ['fill' => $bb['fill'], 'same' => $bb['same'], 'other' => $bb['other_vehicle'], 'different' => $bb['different'], 'no_vin' => $bb['no_vin']]) }}</p>
+                @endif
+                @foreach($bulkBlCheck['rows'] as $r)
+                    <div class="mt-1 flex flex-wrap items-center gap-2" data-bulk-bl-row="{{ $r['status'] }}">
+                        <span>{{ ($r['status'] === 'other_vehicle' ? '⛔ ' : '⚠ ').__('vehicle.bl_check.bulk_row.'.$r['status'], ['number' => $r['number'], 'have' => $r['have']]) }}</span>
+                        <button type="button" wire:click="excludeFromBulkDoc({{ $r['id'] }})"
+                                class="rounded border border-gray-200 bg-white px-2 py-0.5 text-gray-600 hover:bg-gray-50">{{ __('vehicle.decl_check.exclude_btn') }}</button>
+                    </div>
+                @endforeach
+                <p class="mt-1 text-[11px] opacity-80">{{ __('vehicle.bl_check.bulk_note') }}</p>
             </div>
         @endif
         @endunless

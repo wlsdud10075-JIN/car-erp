@@ -8,6 +8,25 @@ return [
     'per_page_count_only' => '건수만',
     'count_only_hint' => '조건에 맞는 차량 :count대 — 목록 표시를 생략했습니다. [내보내기]로 전체를 받으세요.',
     // 📄 수출신고필증 읽기 (jin 2026-11-24) — 신고번호는 자동 기입, 면장금액은 비교만. App\Services\ExportDeclarationReader.
+    'bl_check' => [
+        'title' => 'B/L 번호 확인',
+        'filled' => 'B/L 번호 :number 를 넣었습니다.',
+        'same' => 'B/L 번호 :number 가 맞습니다.',
+        'different' => '이 B/L 의 번호는 :number 인데 칸에는 :have 가 적혀 있습니다 — 바꾸지 않았습니다. 맞는 쪽으로 직접 고쳐 주세요.',
+        'many' => 'B/L 에서 번호가 여러 개 읽혀 넣지 않았습니다.',
+        'other_vehicle' => '이 B/L 에 이 차의 차대번호(…:vin)가 없습니다 — 다른 차의 B/L 일 수 있습니다. 번호는 넣지 않았습니다.',
+        'no_vin' => '(이 차에 차대번호가 없어 B/L 과 대조하지는 못했습니다.)',
+        'toast_other' => 'B/L 확인 — 이 차의 B/L 이 아닐 수 있습니다',
+        'bulk_title' => 'B/L 번호 확인 (저장 전) — :number',
+        'bulk_many' => 'B/L 에서 번호가 여러 개 읽혀 넣지 않습니다 — :numbers',
+        'bulk_summary' => '번호 넣음 :fill대 · 이미 같은 번호 :same대 · B/L 에 없음 :other대 · 다른 번호 적힘 :different대 · 차대번호 없음 :no_vin대',
+        'bulk_row' => [
+            'other_vehicle' => ':number — 이 B/L 에 차대번호가 없습니다(다른 차의 B/L 일 수 있음). 번호를 넣지 않습니다.',
+            'different' => ':number — 이미 다른 번호(:have)가 적혀 있어 바꾸지 않습니다.',
+            'no_vin' => ':number — 차대번호가 없어 대조하지 못했습니다. 번호를 넣지 않습니다.',
+        ],
+        'bulk_note' => '번호는 「B/L 에 이 차의 차대번호가 있고 번호 칸이 빈 차」에만 넣습니다. 파일을 붙일지는 종전과 같습니다 — 잘못 고른 차는 「이번 업로드에서 빼기」.',
+    ],
     'decl_check' => [
         'title' => '필증 확인',
         'number_filled' => '신고번호 :number 를 넣었습니다.',
