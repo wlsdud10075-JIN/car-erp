@@ -942,6 +942,8 @@ jin «배포할 거 잘 묶어서 갖고 있어. 저녁에 배포하게». dev �
 - 계기 = jin 이 heymanerp 에서 받은 두 줄(각 1대)의 차를 못 찾음 — 알림톡에 번호가 없고 채권관리 검색칸은 바이어 이름을 안 찾는다(「⚓ 도착예정」 버튼·바이어 고르는 칸으로는 나온다). 다음 발송 = 12-07(월) 11:50.
 - 같은 날(dev 전용 `7abfdc18`): 씬 점검 러너의 Playwright 경로를 임시 폴더 → `C:\Users\User\.car-erp-tools\pw` 로(11-28 주말 점검이 시작도 못 한 원인), 실행기는 러너 오류도 기록.
 
+- 🖥️ **서버 설정(코드 배포 아님, jin «갯수 올리고», 13:40경)**: 3사 `/etc/php/8.4/fpm/conf.d/99-car-erp-upload.ini` 에 `max_file_uploads = 30` 한 줄 추가(종전 php.ini 20) → `php-fpm8.4 -t` 통과 → `systemctl reload php8.4-fpm` → /login 200(ssancar 는 board 도 200). 사진·첨부를 한 번에 30개까지 고를 수 있다. 화면 안내 문구(40MB → 100MB · 한 개 10MB, 20 → 30개)는 dev `94770327` — 미배포.
+
 ## 2026-11-28 (2) — master `1e4f156b` · 마이그 0 · 차량 관리 「데이터 내려받기」 정산 항목도 「정산 처리」 지정을 따른다 (jin «배포해줘», 토요일)
 
 - run 46123727389 잡 5개 success(17:07 끝) · 3사 서버 `1e4f156b` · /login 200(heysellcar · heymancar · karaba-erp). 로컬 전체 4,147 통과(건너뜀 1). cherry-pick 1커밋(dev `98332a82`).
