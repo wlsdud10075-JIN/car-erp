@@ -27,6 +27,12 @@ class AlimtalkArrivedUnpaidWeekly extends Command
     /** 본문 1000자 — 바이어 줄 상한. 초과분은 "외 N곳 · M대". */
     public const MAX_BUYER_LINES = 15;
 
+    /** 바이어 한 곳에 적는 차량번호 수 — 넘으면 「외 N대」(미수 큰 차부터). */
+    public const MAX_NUMBERS_PER_BUYER = 2;
+
+    /** 목록 글자 상한 — 알림톡 본문 1000자에서 고정 문구(약 110자)와 맺음 줄 여유를 뺀 값. */
+    public const MAX_LIST_CHARS = 840;
+
     public function handle(): int
     {
         try {
@@ -77,6 +83,11 @@ class AlimtalkArrivedUnpaidWeekly extends Command
      *
      *   ★ {바이어} · ETA {월/일}
      *     {n}대 · {만} · {N}일 지남
+     *     {차량번호}, {차량번호} 외 N대
+     *
+     * 🔢 2026-11-30 (jin «차량번호를 넣어줘야 1대가 뭔지 알 수 있다») — 차량번호 줄 추가. 채권관리 검색칸은 바이어 이름을 안 찾는다
+     *   (차량번호·선박·컨테이너·차대번호만) — 번호가 없으면 받은 사람이 그 차를 찾을 길이 없었다. 미수 큰 차부터 2대, 나머지는 「외 N대」.
+     *   번호 줄만큼 길어지므로 바이어 수 상한(15)에 글자 상한을 같이 건다 — 넘는 바이어는 「외 N곳」으로 간다.
      *
      * @param  Collection<int, Vehicle>  $rows
      */
@@ -89,21 +100,32 @@ class AlimtalkArrivedUnpaidWeekly extends Command
                 'n' => $g->count(),
                 'sum' => (int) $g->sum('sale_unpaid_amount_krw_cache'),
                 'oldest' => $g->min('eta_date'),
+                'numbers' => $g->sortByDesc('sale_unpaid_amount_krw_cache')->pluck('vehicle_number')->filter()->values()->all(),
             ])
             ->sortByDesc('sum')
             ->values();
 
-        $lines = $groups->take(self::MAX_BUYER_LINES)
-            ->map(function (array $g) use ($today) {
-                $oldest = $g['oldest'];
-                $since = $oldest ? max(0, (int) $oldest->copy()->startOfDay()->diffInDays($today)) : 0;
-
-                return sprintf("★ %s · ETA %s\n  %d대 · %s · %d일 지남",
-                    $g['name'], $oldest ? $oldest->format('m/d') : '-', $g['n'], AlimtalkText::man($g['sum']), $since);
-            })
-            ->all();
-        if ($groups->count() > self::MAX_BUYER_LINES) {
-            $rest = $groups->slice(self::MAX_BUYER_LINES);
+        $lines = [];
+        $used = 0;
+        foreach ($groups->take(self::MAX_BUYER_LINES) as $g) {
+            $oldest = $g['oldest'];
+            $since = $oldest ? max(0, (int) $oldest->copy()->startOfDay()->diffInDays($today)) : 0;
+            $line = sprintf("★ %s · ETA %s\n  %d대 · %s · %d일 지남",
+                $g['name'], $oldest ? $oldest->format('m/d') : '-', $g['n'], AlimtalkText::man($g['sum']), $since);
+            $shown = array_slice($g['numbers'], 0, self::MAX_NUMBERS_PER_BUYER);
+            if ($shown !== []) {
+                $more = $g['n'] - count($shown);
+                $line .= "\n  ".implode(', ', $shown).($more > 0 ? " 외 {$more}대" : '');
+            }
+            if ($lines !== [] && $used + mb_strlen($line) + 1 > self::MAX_LIST_CHARS) {
+                break;
+            }
+            $lines[] = $line;
+            $used += mb_strlen($line) + 1;
+        }
+        $shownBuyers = count($lines);
+        if ($groups->count() > $shownBuyers) {
+            $rest = $groups->slice($shownBuyers);
             $lines[] = '';
             $lines[] = '외 '.$rest->count().'곳 '.$rest->sum('n').'대 → 채권관리';
         }
