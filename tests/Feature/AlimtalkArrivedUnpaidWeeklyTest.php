@@ -8,6 +8,7 @@ use App\Models\Buyer;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\Vehicle;
+use App\Support\AlimtalkTemplates;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -66,8 +67,8 @@ class AlimtalkArrivedUnpaidWeeklyTest extends TestCase
         $this->assertNotNull($log);
         $m = $log->message;
         $this->assertStringContainsString("[사내 업무용] 도착 후 미수 요약\n\n채권 담당 임직원에게 매주 보내는 사내 알림입니다. 도착 후 미수 차량입니다.", $m, '등록 고정 문구 — 2차 반려 뒤 수신자·주기 명시판(jin 안 3)');
-        $this->assertStringContainsString('★ MCK · ETA '.now()->subDays(20)->format('m/d')."\n  2대 · 400만 · 20일 지남", $m);
-        $this->assertStringContainsString('★ AUTO TROY · ETA '.now()->subDays(2)->format('m/d')."\n  1대 · 50만 · 2일 지남", $m);
+        $this->assertStringContainsString('★ MCK · ETA '.now()->subDays(20)->format('m/d')."\n  2대 · 400만 · 20일 지남\n  ARR-2, ARR-1\n", $m, '차량번호 줄 — 미수 큰 차부터');
+        $this->assertStringContainsString('★ AUTO TROY · ETA '.now()->subDays(2)->format('m/d')."\n  1대 · 50만 · 2일 지남\n  ARR-3\n", $m);
         $this->assertLessThan(strpos($m, 'AUTO TROY'), strpos($m, 'MCK'), '합계 큰 바이어 먼저');
         $this->assertStringNotContainsString('900만', $m, '아직 운항중인 차는 안 들어간다');
     }
@@ -85,6 +86,30 @@ class AlimtalkArrivedUnpaidWeeklyTest extends TestCase
         $text = AlimtalkArrivedUnpaidWeekly::buildList(Vehicle::with('buyer')->get());
         $this->assertSame(AlimtalkArrivedUnpaidWeekly::MAX_BUYER_LINES, substr_count($text, '★ '));
         $this->assertStringEndsWith('외 3곳 3대 → 채권관리', $text);
+    }
+
+    public function test_vehicle_numbers_are_capped_per_buyer_and_the_list_stays_within_the_body_limit(): void
+    {
+        $many = Buyer::create(['name' => 'MANY CARS', 'is_active' => true]);
+        foreach ([100_000, 900_000, 500_000, 300_000] as $i => $price) {
+            $this->car($many, ['vehicle_number' => '12가345'.$i, 'eta_date' => now()->subDays(3)->toDateString(), 'sale_price' => $price]);
+        }
+        $text = AlimtalkArrivedUnpaidWeekly::buildList(Vehicle::with('buyer')->get());
+        $this->assertStringContainsString("  4대 · 180만 · 3일 지남\n  12가3451, 12가3452 외 2대", $text, '미수 큰 2대 + 외 N대');
+
+        for ($i = 0; $i < 15; $i++) {
+            $b = Buyer::create(['name' => 'LONG BUYER NAME'.$i.' TRADING', 'is_active' => true]);
+            foreach ([1, 2, 3] as $k) {
+                $this->car($b, ['vehicle_number' => "1{$i}{$k}나4567", 'eta_date' => now()->subDays(130)->toDateString(), 'sale_price' => 120_000_000 + $i]);
+            }
+        }
+        $text = AlimtalkArrivedUnpaidWeekly::buildList(Vehicle::with('buyer')->get());
+        $body = AlimtalkTemplates::TEMPLATES['erp_arrived_unpaid_weekly']['body'];
+        $this->assertLessThanOrEqual(1000, mb_strlen(str_replace('#{요약목록}', $text, $body)), '본문 1000자 — 넘으면 발송이 반려된다');
+        $this->assertMatchesRegularExpression('/외 \d+곳 \d+대 → 채권관리$/u', $text, '못 실은 바이어는 「외 N곳」');
+        $shown = substr_count($text, '★ ');
+        preg_match('/외 (\d+)곳 (\d+)대/u', $text, $mm);
+        $this->assertSame(16, $shown + (int) $mm[1], '빠진 바이어가 없다');
     }
 
     public function test_scheduled_weekly_on_monday_morning(): void
