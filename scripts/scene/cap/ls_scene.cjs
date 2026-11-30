@@ -1,5 +1,5 @@
 // 업무 가이드 「목록 화면 — 찾기·조회·정렬」(list-search-sort) 촬영 — 예시 계정(manage). 읽기만 한다(저장 없음).
-const { chromium } = require(process.env.PW_CORE || 'C:/Users/User/AppData/Local/Temp/claude/a6613a99d460c33c/844bed06-9f0e-4a53-a3f6-2216dbe9d57d/scratchpad/pw/node_modules/playwright-core');
+const { chromium } = require(process.env.PW_CORE || 'C:/Users/User/.car-erp-tools/pw/node_modules/playwright-core');
 const raw = __dirname + '/ls/';
 const B = 'http://localhost:8001';
 (async () => {

@@ -61,9 +61,10 @@ if (-not $SkipScene) {
     } else {
         $r = Run $node @('scripts/scene/check/run.js') 3600
         $out = $r.out
-        $out | Out-File "$logDir\scene-$stamp.txt" -Encoding utf8
+        # 러너가 시작도 못 하고 죽으면 표준 출력이 비고 이유는 표준 오류에만 있다(11-28 — Playwright 경로가 사라져 빈 파일만 남았다) → 같이 적는다
+        $(if ($r.err.Trim()) { "$out`r`n--- stderr ---`r`n$($r.err)" } else { $out }) | Out-File "$logDir\scene-$stamp.txt" -Encoding utf8
         $sum = ($out -split "`r?`n" | Where-Object { $_ -match '^SUMMARY ' } | Select-Object -Last 1)
-        $note = if ($sum) { $sum.Substring(8).Trim() } else { "러너 exit $($r.code)" }
+        $note = if ($sum) { $sum.Substring(8).Trim() } else { "러너 exit $($r.code) " + (($r.err -split "`r?`n" | Where-Object { $_ -match 'Error' } | Select-Object -First 1) -replace '\s+', ' ').Trim() }
         $sceneOk = ($r.code -eq 0)
     }
     Mark 'scene-check' $(if ($sceneOk) { 'ok' } else { 'failed' }) $note

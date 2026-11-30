@@ -15,7 +15,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const PW = process.env.PLAYWRIGHT_CORE
-  || 'C:/Users/User/AppData/Local/Temp/claude/a6613a99d460c33c/844bed06-9f0e-4a53-a3f6-2216dbe9d57d/scratchpad/pw/node_modules/playwright-core';
+  || 'C:/Users/User/.car-erp-tools/pw/node_modules/playwright-core';
 const { chromium } = require(PW);
 
 const ROOT = process.env.CAR_ERP_ROOT || path.resolve(__dirname, '../../..');
