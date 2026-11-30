@@ -72,6 +72,24 @@ class BlNumberReaderTest extends TestCase
         $this->assertSame('MAEU987654321', $onePage['number']);
     }
 
+    public function test_reads_carriers_added_from_the_second_sample_set(): void
+    {
+        $hapag = BlNumberReader::fromText("Carrier's Reference:SWB-No.:\tPage:\n  97599200  HLCUSEL260000001   2 / 3\nSWB-No. HLCUSEL260000001");
+        $this->assertSame(['HLCUSEL260000001', 'HAPAG'], [$hapag['number'], $hapag['carrier']]);
+
+        $eukor = BlNumberReader::fromText("Bill of Lading No.\nEUKOKRDE2100001\nEUKOR Car Carriers Inc. as Carrier");
+        $this->assertSame(['EUKOKRDE2100001', 'EUKOR'], [$eukor['number'], $eukor['carrier']]);
+
+        // CMA — 번호에 선사 코드가 없다. 문서에 「CMA CGM」이 있어야 번호로 본다. 컨테이너 번호(영문 4 + 숫자 7)는 번호가 아니다.
+        $cma = BlNumberReader::fromText("SEL2000001\nWAYBILL NUMBER\nCMAU1234567 40HC\nas agents for the carrier CMA CGM S. A.");
+        $this->assertSame(['SEL2000001', 'CMA'], [$cma['number'], $cma['carrier']]);
+        $this->assertNull(BlNumberReader::fromText("SEL2000001\nWAYBILL NUMBER"), '선사 표시가 없으면 넣지 않는다');
+
+        // HMM — 문서엔 `B/L No. HDMU` 와 번호가 따로 찍힌다. 실무가 적는 모양(HDMU 없이) 그대로.
+        $hmm = BlNumberReader::fromText("SEA WAYBILL\nBooking No.\tB/L No. HDMU\nSELE90000001\tSELE90000001\nHDMU\nSELE90000001\nTCLU1234567");
+        $this->assertSame(['SELE90000001', 'HMM'], [$hmm['number'], $hmm['carrier']]);
+    }
+
     public function test_ambiguous_or_non_bl_text_fills_nothing(): void
     {
         $two = BlNumberReader::fromText(self::ONE."\nONEYSELAB9999900");

@@ -17,6 +17,13 @@ use Smalot\PdfParser\Parser;
  *   ONE    `ONEY` + 12자                  ← 문서에 그대로 있다
  *   CIG    `CIGS` + 11~12자               ← 문서 첫 줄
  *   머스크  `MAEU`(SCAC) 와 9자리 숫자가 따로 ← `B/L: 123456789` 또는 `Booking No.` 다음 줄. 둘을 붙인다(jin «두 개를 합하면»)
+ *   하파그  `HLCU` + 12자 · 유코 `EUKO` + 영문 4 + 숫자 7   ← 문서에 그대로 있다
+ *   CMA    영문 3 + 숫자 7(`SEL…`)            ← 선사 코드가 안 붙는다. 문서에 「CMA CGM」이 있을 때만 번호로 본다
+ *   HMM    영문 4 + 숫자 8(`SELE…`)           ← 문서엔 `B/L No. HDMU` 와 따로 찍힌다. 🔑 실무는 `HDMU` 없이 적는다
+ *                                               (ssancarerp 11-30: `SELE…` 12자 67대 · `HDMU…` 16자 12대) — 다수를 따른다
+ *
+ * 2차 실측(11-30, 선사 9곳 1장씩 — jin 이 모아 준 최종본): 글자가 있는 7장(CIG·CMA·유코·하파그·HMM·머스크·ONE) 전부
+ *   읽은 번호 = 그 B/L 의 차대번호로 찾은 ERP 차에 적힌 번호. 에버그린·MSC 는 복합기 스캔본(글자 0)이라 못 읽는다(OCR 영역).
  *
  * 🔑 번호가 두 종류 이상 잡히면 고르지 않는다. 읽지 못하면 조용히 null — 업로드를 막지 않는다(사람이 넣던 종전과 같다).
  * 🔑 새 선사는 `CARRIERS` 에 한 줄 — 샘플 PDF 로 번호가 ERP 값과 같은지 확인한 뒤에 넣는다.
@@ -31,6 +38,17 @@ class BlNumberReader
         'ONE' => '/\bONEY[A-Z0-9]{12}\b/',
         'CIG' => '/\bCIGS[A-Z0-9]{11,12}\b/',
         'MAERSK' => '/\bMAEU\d{9}\b/',
+        'HAPAG' => '/\bHLCU[A-Z0-9]{12}\b/',
+        'EUKOR' => '/\bEUKO[A-Z]{4}\d{7}\b/',
+    ];
+
+    /**
+     * 번호에 선사 코드가 안 붙는 선사 — 문서에 그 선사 표시가 있을 때만 이 모양을 번호로 본다.
+     * 이름 => [문서에 있어야 하는 표시, 번호 모양]. 컨테이너 번호(영문 4 + 숫자 7)·차대번호(17자)와 겹치지 않는 모양만 넣는다.
+     */
+    private const MARKED = [
+        'CMA' => ['/\bCMA\s+CGM\b/i', '/\b[A-Z]{3}\d{7}\b/'],
+        'HMM' => ['/\bHDMU\b/', '/\b[A-Z]{4}\d{8}\b/'],
     ];
 
     /** @return array{number:?string, numbers:list<string>, carrier:?string, compact:string}|null */
@@ -92,6 +110,16 @@ class BlNumberReader
             }
             foreach (array_unique($digits) as $d) {
                 $found['MAEU'.$d] = 'MAERSK';
+            }
+        }
+        // 선사 코드가 번호에 안 붙는 선사 — 위에서 아무것도 못 찾았을 때만 본다(다른 선사 문서의 참조 번호를 집지 않게).
+        if ($found === []) {
+            foreach (self::MARKED as $carrier => [$mark, $pattern]) {
+                if (preg_match($mark, $text) && preg_match_all($pattern, $text, $m)) {
+                    foreach (array_unique($m[0]) as $n) {
+                        $found[$n] = $carrier;
+                    }
+                }
             }
         }
         if ($found === []) {
