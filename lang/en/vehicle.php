@@ -415,7 +415,7 @@ return [
         'uploading' => 'Uploading…',
         'new' => 'New',
         'photo_count' => ':count/10 · click Save to apply.',
-        'photo_multi_hint' => 'Select several photos/documents at once, or add more in separate picks — they accumulate. Each pick is limited to :pick files (40MB total), so split larger batches.',
+        'photo_multi_hint' => 'Select several photos/documents at once, or add more in separate picks — they accumulate. Each pick is limited to :pick files (100MB total, 10MB per file), so split larger batches.',
         'tracking_open' => 'Open :company cargo tracking',
         'tracking_blocked' => [
             'too_early' => 'Available from the day after departure',
