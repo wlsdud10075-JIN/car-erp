@@ -428,7 +428,7 @@ return [
         'uploading' => '업로드 중…',
         'new' => '신규',
         'photo_count' => ':count/10건 · 저장 버튼을 눌러야 반영됩니다.',
-        'photo_multi_hint' => '사진·문서 여러 개를 한 번에 선택할 수 있고, 나눠서 추가해도 누적됩니다. 한 번에 고르는 개수는 :pick개(합계 40MB)까지라, 그보다 많으면 나눠서 올려 주세요.',
+        'photo_multi_hint' => '사진·문서 여러 개를 한 번에 선택할 수 있고, 나눠서 추가해도 누적됩니다. 한 번에 고르는 개수는 :pick개(합계 100MB · 한 개 10MB)까지라, 그보다 많으면 나눠서 올려 주세요.',
         'tracking_open' => ':company 화물추적 열기',
         'tracking_blocked' => [
             'too_early' => '출항 다음날부터 조회됩니다',
