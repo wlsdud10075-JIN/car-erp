@@ -56,6 +56,7 @@ class AlimtalkRetryFailedTest extends TestCase
         $this->bizmDown();
         $log = BizmAlimtalkService::active()->send(self::CODE, '010-1111-2222', ['날짜' => '2026-12-01'], $context);
         $this->assertSame('failed', $log->status);
+        $this->assertSame('알림톡 서버(BizM) 연결 시간 초과', $log->errorLabel(), '영문 cURL 원문이 아니라 한글 사유');
 
         return $log;
     }
@@ -72,7 +73,7 @@ class AlimtalkRetryFailedTest extends TestCase
         $this->assertSame('WEB1', $log->msgid);
         $this->assertSame(1, AlimtalkLog::count(), '새 행을 만들지 않는다 — 실패 행이 발송으로 바뀐다');
         $this->assertNull($log->errorLabel(), '발송된 행에 빨간 사유가 남으면 안 된다');
-        $this->assertStringContainsString('자동 재발송', (string) $log->retryNote());
+        $this->assertSame('알림톡 서버(BizM) 연결 시간 초과 → '.now()->format('H:i').' 자동 재발송(1회째)', $log->retryNote(), '처음 사유 + 다시 나간 시각');
         $this->assertSame(0, AlimtalkLog::needsAttention()->count());
 
         // 보낸 내용은 처음 것과 같다(로그 본문으로 다시 만들지 않는다).
@@ -105,7 +106,7 @@ class AlimtalkRetryFailedTest extends TestCase
         }
         $log->refresh();
         $this->assertSame('failed', $log->status);
-        $this->assertStringContainsString('자동 재발송 '.BizmAlimtalkService::RETRY_MAX.'회 실패', (string) $log->error);
+        $this->assertSame('알림톡 서버(BizM) 연결 시간 초과 — 자동 재발송 '.BizmAlimtalkService::RETRY_MAX.'회 실패('.now()->format('H:i').')', $log->errorLabel());
 
         // 포기한 뒤엔 BizM 이 살아나도 보내지 않는다.
         $this->swapFake(fn () => $this->bizmUp());

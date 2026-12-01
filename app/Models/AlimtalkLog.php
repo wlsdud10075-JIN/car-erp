@@ -59,12 +59,47 @@ class AlimtalkLog extends Model
         if (isset(self::SKIP_REASONS[$raw])) {
             return self::SKIP_REASONS[$raw];
         }
+        // BizM 에 닿지 못한 실패(cURL · 5xx) — 영문 원문 대신 사람 말로. 원문은 칸에 마우스를 올리면 보인다(title).
+        if ($connection = self::connectionReason($raw)) {
+            return $connection.self::retrySuffix($raw);
+        }
         // 'bizmsg fail — K140:InvalidItemSummaryDescriptionException — [{...}]' 형태에서 코드만 뽑아 설명 부착.
         if ($described = BizmResultCodes::describe($raw)) {
             return '발송 거부 '.$described;
         }
 
         return $raw;
+    }
+
+    /**
+     * BizM 서버에 닿지 못한 실패를 한글로 (2026-12-01 jin «못 알아볼 영어로 남았다») — 해당 없으면 null.
+     * 예: 'cURL error 28: SSL connection timeout (see https://curl.se/…)' → 「알림톡 서버(BizM) 연결 시간 초과」.
+     */
+    public static function connectionReason(?string $raw): ?string
+    {
+        $raw = (string) $raw;
+        if (preg_match('/cURL error (\d+)/', $raw, $m)) {
+            return match ((int) $m[1]) {
+                28 => str_contains($raw, 'Operation timed out')
+                    ? '알림톡 서버(BizM)가 응답하지 않음(시간 초과)'
+                    : '알림톡 서버(BizM) 연결 시간 초과',
+                6 => '알림톡 서버(BizM) 주소를 찾지 못함',
+                7 => '알림톡 서버(BizM)에 연결하지 못함',
+                35, 60 => '알림톡 서버(BizM) 보안 연결 실패',
+                default => '알림톡 서버(BizM) 연결 오류(cURL '.$m[1].')',
+            };
+        }
+        if (preg_match('/^HTTP (5\d\d)\b|status code (5\d\d)\b/', $raw, $m)) {
+            return '알림톡 서버(BizM) 오류(HTTP '.($m[1] ?: $m[2]).')';
+        }
+
+        return null;
+    }
+
+    /** error 칸 끝에 붙은 자동 재발송 메모(「 — 자동 재발송 2회 실패(09:15)」·「 — 그 뒤 같은 알림이 발송됨」) — 없으면 빈 문자열. */
+    private static function retrySuffix(string $raw): string
+    {
+        return preg_match('/ — (자동 재발송 \d+회 실패.*|그 뒤 같은 알림이 발송됨)$/u', $raw, $m) ? ' — '.$m[1] : '';
     }
 
     /** 🔁 처음엔 연결 문제로 실패했다가 자동 재발송으로 나간 건(2026-12-01) — 로그 화면 사유 칸(회색). */
