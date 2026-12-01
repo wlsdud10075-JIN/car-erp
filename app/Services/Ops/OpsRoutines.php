@@ -29,6 +29,7 @@ class OpsRoutines
         '알림톡 정기 발송 9종(평일)' => ['when' => '평일 09:00~11:30 나눠서 · 각 +10분 따라잡기', 'commands' => ['alimtalk:pickup', 'alimtalk:deregistration', 'alimtalk:purchase-unpaid', 'alimtalk:sale-unpaid', 'alimtalk:eta-balance', 'alimtalk:shipping-due', 'alimtalk:deposit-cash', 'alimtalk:daily-summary', 'alimtalk:receivable-status']],
         '알림톡 주간·월간(자금보고·도착후미수·주간요약·월결산)' => ['when' => '월 09:00 자금보고·11:50 도착후미수 · 금 18:00 · 매일 09:00 판정', 'commands' => ['alimtalk:capital-weekly', 'alimtalk:arrived-unpaid-weekly', 'alimtalk:weekly-summary', 'alimtalk:monthly-closing']],
         '알림톡 도달 결과 조회' => ['when' => '매시', 'commands' => ['alimtalk:poll-report']],
+        '알림톡 자동 재발송(연결 실패분)' => ['when' => '5분마다', 'commands' => ['alimtalk:retry-failed']],
         '환율 스냅샷(네이버)' => ['when' => '매일 09:00', 'commands' => ['exchange:snapshot-daily']],
         'GPU PC 감시(Ollama 핑)' => ['when' => '5분마다', 'commands' => ['assistant:health-check']],
         // ── board ──
