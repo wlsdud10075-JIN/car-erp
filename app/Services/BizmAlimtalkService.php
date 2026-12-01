@@ -286,12 +286,14 @@ class BizmAlimtalkService
             $attempt = (int) ($payload['attempt'] ?? 0) + 1;
             $result = $this->deliver($payload['item'], 1);
             if ($result['attrs']['status'] === 'sent') {
-                $log->update($result['attrs'] + ['error' => '연결 실패 뒤 자동 재발송('.$attempt.'회째)']);
+                // 처음 실패 시각은 행의 발송시각(created_at)에 그대로 있다 — 다시 나간 시각과 처음 사유를 메모로 남긴다.
+                $log->update($result['attrs'] + ['error' => (AlimtalkLog::connectionReason($log->error) ?? '연결 실패')
+                    .' → '.now()->format('H:i').' 자동 재발송('.$attempt.'회째)']);
 
                 return 'sent';
             }
             $giveUp = ! $result['retryable'] || $attempt >= self::RETRY_MAX;
-            $log->update(['error' => Str::limit((string) $result['attrs']['error'], 440, '').' — 자동 재발송 '.$attempt.'회 실패']);
+            $log->update(['error' => Str::limit((string) $result['attrs']['error'], 440, '').' — 자동 재발송 '.$attempt.'회 실패('.now()->format('H:i').')']);
             if (! $giveUp) {
                 self::keepForRetry($log, $payload['item'], (bool) ($payload['once'] ?? false), $attempt);
             }

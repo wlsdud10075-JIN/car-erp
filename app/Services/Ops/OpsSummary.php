@@ -299,6 +299,9 @@ class OpsSummary
         if ($reportStatus === 'undelivered') {
             return '미도달';
         }
+        if ($connection = AlimtalkLog::connectionReason($error)) {
+            return $connection;
+        }
 
         return $error !== null && $error !== '' ? mb_substr($error, 0, 40) : '이유 없음';
     }
