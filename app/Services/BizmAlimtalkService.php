@@ -8,6 +8,9 @@ use App\Support\AlimtalkConfig;
 use App\Support\AlimtalkTemplates;
 use App\Support\AlimtalkTestVars;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\RequestException;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -28,6 +31,18 @@ class BizmAlimtalkService
     private const SEND_URL = 'https://alimtalk-api.bizmsg.kr/v2/sender/send';
 
     private const REPORT_URL = 'https://alimtalk-api.bizmsg.kr/v2/sender/report';
+
+    /**
+     * 🔁 자동 재발송(2026-12-01 jin «알림 실패하면 재발송은 하게») — BizM 에 **닿지 못한** 실패(연결 시간 초과 · 5xx)만
+     *    보낸 내용을 잠시 보관했다가 `alimtalk:retry-failed`(5분마다)가 그대로 다시 보낸다.
+     *    배경: 12-01 09:00~09:03 BizM 연결 불가 — 정기 알림은 +10분 따라잡기로 갔지만 board 요청 접수 5건은 다시 갈 길이 없었다.
+     *    🚫 로그의 본문으로 다시 만들지 않는다 — 로그 본문은 계좌가 가려져 있고 버튼·카드가 없다(§8 #128). 보관본은 암호화한다.
+     *    BizM 이 거부한 실패(K101·K108 등)는 대상이 아니다 — 같은 반려를 다시 받을 뿐이다.
+     */
+    public const RETRY_MAX = 2;
+
+    /** 처음 실패한 뒤 이 시간 안에서만 다시 보낸다(늦게 도착한 알림은 오히려 헷갈린다). */
+    public const RETRY_WINDOW_MINUTES = 30;
 
     public function __construct(private AlimtalkConfig $config) {}
 
@@ -153,43 +168,137 @@ class BizmAlimtalkService
                 ];
             }
 
-            // 🔁 연결 실패(cURL 28 SSL/connect timeout)만 2초 간격 최대 3회 — 2026-10-01 09:00 BizM 경로가 3분 막혀
-            //    ssancarerp 17건·heymanerp 대표 건이 단발 실패로 끝났다(09-01 도 같은 패턴). HTTP 응답이 온 실패(K108 등)는
-            //    재시도하지 않는다 — 같은 반려를 세 번 받을 뿐이다. 소진되면 종전처럼 catch 에서 failed 로 기록.
-            $response = Http::timeout(15)
-                ->retry(3, 2000, fn ($e) => $e instanceof ConnectionException)
-                ->withHeaders(['userid' => $this->config->userid])
-                ->post(self::SEND_URL, [$item]);
-
-            if ($response->failed()) {
-                return AlimtalkLog::create($base + [
-                    'status' => 'failed',
-                    'error' => Str::limit('HTTP '.$response->status().' '.$response->body(), 480, ''),
-                ]);
+            $result = $this->deliver($item);
+            $log = AlimtalkLog::create($base + $result['attrs']);
+            if ($result['retryable']) {
+                self::keepForRetry($log, $item, (bool) ($context['once_per_day'] ?? false));
             }
 
-            $body = $response->json();
-            $first = is_array($body) ? ($body[0] ?? $body) : [];
-            // BizM v2 실응답: [{"code":"success","data":{"msgid":"WEB..."},"message":"K000"}].
-            $code = is_array($first) ? ($first['code'] ?? null) : null;
-            $msgid = is_array($first) ? ($first['data']['msgid'] ?? $first['msgid'] ?? null) : null;
-
-            // ⚠️ bizmsg 는 실패(K108 NoMatchedTemplateButton 등)여도 data.msgid 를 반환한다(2026-07-10 실측).
-            //    msgid 존재만으로 성공 처리하면 거부된 발송이 'sent' 로 오기록됨 → 반드시 code==='success' 확인.
-            if ($code === 'success' && $msgid) {
-                return AlimtalkLog::create($base + ['status' => 'sent', 'msgid' => (string) $msgid]);
-            }
-
-            // 실패 — message(예 K108:NoMatchedTemplateButtonException)를 error 로 남겨 진단.
-            return AlimtalkLog::create($base + [
-                'status' => 'failed',
-                'error' => Str::limit('bizmsg fail — '.($first['message'] ?? '').' — '.json_encode($body, JSON_UNESCAPED_UNICODE), 480, ''),
-            ]);
+            return $log;
         } catch (\Throwable $e) {
             // cron/훅 무음 실패 방지 — 반드시 로그. 예외는 여기서 흡수(호출측 안 깨짐).
             Log::warning('alimtalk send failed', ['code' => $code, 'error' => $e->getMessage()]);
 
             return AlimtalkLog::create($base + ['status' => 'failed', 'error' => Str::limit($e->getMessage(), 480, '')]);
+        }
+    }
+
+    /**
+     * BizM 에 1건을 보내고 결과를 로그 칸으로 돌려준다 — 예외를 던지지 않는다.
+     *
+     * @return array{attrs: array<string, mixed>, retryable: bool} retryable = BizM 에 닿지 못했다(나중에 다시 보낼 만하다)
+     */
+    private function deliver(array $item, int $tries = 3): array
+    {
+        try {
+            // 🔁 연결 실패(cURL 28 SSL/connect timeout)만 2초 간격 최대 3회 — 2026-10-01 09:00 BizM 경로가 3분 막혀
+            //    ssancarerp 17건·heymanerp 대표 건이 단발 실패로 끝났다(09-01 도 같은 패턴). HTTP 응답이 온 실패(K108 등)는
+            //    재시도하지 않는다 — 같은 반려를 세 번 받을 뿐이다. 소진되면 종전처럼 catch 에서 failed 로 기록.
+            $response = Http::timeout(15)
+                ->retry($tries, 2000, fn ($e) => $e instanceof ConnectionException)
+                ->withHeaders(['userid' => $this->config->userid])
+                ->post(self::SEND_URL, [$item]);
+
+            if ($response->failed()) {
+                return ['retryable' => $response->serverError(), 'attrs' => [
+                    'status' => 'failed',
+                    'error' => Str::limit('HTTP '.$response->status().' '.$response->body(), 480, ''),
+                ]];
+            }
+
+            $body = $response->json();
+            $first = is_array($body) ? ($body[0] ?? $body) : [];
+            // BizM v2 실응답: [{"code":"success","data":{"msgid":"WEB..."},"message":"K000"}].
+            $resultCode = is_array($first) ? ($first['code'] ?? null) : null;
+            $msgid = is_array($first) ? ($first['data']['msgid'] ?? $first['msgid'] ?? null) : null;
+
+            // ⚠️ bizmsg 는 실패(K108 NoMatchedTemplateButton 등)여도 data.msgid 를 반환한다(2026-07-10 실측).
+            //    msgid 존재만으로 성공 처리하면 거부된 발송이 'sent' 로 오기록됨 → 반드시 code==='success' 확인.
+            if ($resultCode === 'success' && $msgid) {
+                return ['retryable' => false, 'attrs' => ['status' => 'sent', 'msgid' => (string) $msgid]];
+            }
+
+            // 실패 — message(예 K108:NoMatchedTemplateButtonException)를 error 로 남겨 진단.
+            return ['retryable' => false, 'attrs' => [
+                'status' => 'failed',
+                'error' => Str::limit('bizmsg fail — '.($first['message'] ?? '').' — '.json_encode($body, JSON_UNESCAPED_UNICODE), 480, ''),
+            ]];
+        } catch (\Throwable $e) {
+            Log::warning('alimtalk send failed', ['tmplId' => $item['tmplId'] ?? null, 'error' => $e->getMessage()]);
+
+            return [
+                'retryable' => $e instanceof ConnectionException || ($e instanceof RequestException && $e->response->serverError()),
+                'attrs' => ['status' => 'failed', 'error' => Str::limit($e->getMessage(), 480, '')],
+            ];
+        }
+    }
+
+    private static function retryKey(int $logId): string
+    {
+        return 'alimtalk:retry:'.$logId;
+    }
+
+    /** 다시 보낼 내용을 암호화해 잠시 보관한다(계좌번호가 든 본문이라 평문으로 두지 않는다). */
+    private static function keepForRetry(AlimtalkLog $log, array $item, bool $oncePerDay, int $attempt = 0): void
+    {
+        Cache::put(
+            self::retryKey($log->id),
+            Crypt::encryptString(json_encode(['item' => $item, 'once' => $oncePerDay, 'attempt' => $attempt], JSON_UNESCAPED_UNICODE)),
+            now()->addMinutes(self::RETRY_WINDOW_MINUTES + 10),
+        );
+    }
+
+    /**
+     * 실패한 발송 1건을 보관해 둔 내용 그대로 다시 보낸다 — `alimtalk:retry-failed` 전용.
+     * 성공하면 **그 로그 행을 「발송」으로 바꾼다**(새 행을 만들지 않는다 — 실패 배지·관제 실패 건수·지급 결재 발송 상태가 그 행을 본다).
+     *
+     * @return string sent | failed(다음 회차에 또) | gave_up | duplicate(그 사이 같은 알림이 갔다) | dropped(지금은 꺼진 알림) | none(보관본 없음)
+     */
+    public function retryFailed(AlimtalkLog $log): string
+    {
+        $key = self::retryKey($log->id);
+        $lock = Cache::lock($key.':lock', 120);
+        if ($log->status !== 'failed' || ! $lock->get()) {
+            return 'none';
+        }
+        try {
+            $kept = Cache::get($key);
+            $payload = is_string($kept) ? json_decode(Crypt::decryptString($kept), true) : null;
+            if (! is_array($payload) || ! is_array($payload['item'] ?? null)) {
+                return 'none';
+            }
+            Cache::forget($key);
+            if (! $this->config->canSend($log->template_code)) {
+                return 'dropped';
+            }
+            // 그 사이 같은 알림이 이미 갔나 — 정기 알림은 +10분 따라잡기가, 버튼 알림은 사람이 다시 눌러 보냈을 수 있다.
+            $resent = ($payload['once'] ?? false)
+                ? AlimtalkLog::alreadyHandledToday($log->template_code, (string) $log->phone, $log->vehicle_id)
+                : AlimtalkLog::query()->where('id', '>', $log->id)->where('status', 'sent')
+                    ->where('template_code', $log->template_code)->where('phone', $log->phone)
+                    ->where('message', $log->message)->exists();
+            if ($resent) {
+                $log->update(['acknowledged_at' => now(), 'error' => Str::limit((string) $log->error, 440, '').' — 그 뒤 같은 알림이 발송됨']);
+
+                return 'duplicate';
+            }
+
+            $attempt = (int) ($payload['attempt'] ?? 0) + 1;
+            $result = $this->deliver($payload['item'], 1);
+            if ($result['attrs']['status'] === 'sent') {
+                $log->update($result['attrs'] + ['error' => '연결 실패 뒤 자동 재발송('.$attempt.'회째)']);
+
+                return 'sent';
+            }
+            $giveUp = ! $result['retryable'] || $attempt >= self::RETRY_MAX;
+            $log->update(['error' => Str::limit((string) $result['attrs']['error'], 440, '').' — 자동 재발송 '.$attempt.'회 실패']);
+            if (! $giveUp) {
+                self::keepForRetry($log, $payload['item'], (bool) ($payload['once'] ?? false), $attempt);
+            }
+
+            return $giveUp ? 'gave_up' : 'failed';
+        } finally {
+            $lock->release();
         }
     }
 

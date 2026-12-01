@@ -52,7 +52,8 @@ class AlimtalkLog extends Model
     public function errorLabel(): ?string
     {
         $raw = $this->error;
-        if ($raw === null || $raw === '') {
+        // 발송된 행의 error 칸은 사유가 아니라 「자동 재발송으로 갔다」는 메모다(retryNote) — 빨간 사유로 보이지 않게.
+        if ($raw === null || $raw === '' || $this->status === 'sent') {
             return null;
         }
         if (isset(self::SKIP_REASONS[$raw])) {
@@ -64,6 +65,12 @@ class AlimtalkLog extends Model
         }
 
         return $raw;
+    }
+
+    /** 🔁 처음엔 연결 문제로 실패했다가 자동 재발송으로 나간 건(2026-12-01) — 로그 화면 사유 칸(회색). */
+    public function retryNote(): ?string
+    {
+        return $this->status === 'sent' && (string) $this->error !== '' ? $this->error : null;
     }
 
     /**

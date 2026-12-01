@@ -63,6 +63,10 @@ Schedule::command('alimtalk:monthly-closing')->dailyAt('09:00')->withoutOverlapp
 // 알림톡 전송결과 폴링 (2026-07-13) — 발송된 msgid 의 실제 도달/미도달을 BizM /v2/sender/report 로 조회.
 //   read-only 조회라 매시간(주말 포함 — 금요일 발송분이 주말에 도달 확정될 수 있음). 미설정 시 내부 skip(inert).
 Schedule::command('alimtalk:poll-report')->hourly()->withoutOverlapping();
+// 🔁 알림톡 자동 재발송 (2026-12-01 jin) — BizM 에 닿지 못한 실패(연결 시간 초과 · 5xx)를 5분마다 다시 보낸다(30분 안 · 최대 2회).
+//   버튼·board 요청처럼 따라잡기가 없는 알림용이다(12-01 09:00 board 요청 접수 5건이 못 갔다). 정기 알림은 +10분 따라잡기와
+//   겹쳐도 한 번만 간다(`once_per_day`). 보관본이 없으면 아무 일도 안 한다 — 주말 포함.
+Schedule::command('alimtalk:retry-failed')->everyFiveMinutes()->withoutOverlapping();
 
 // 💱 일별 확정 환율 (🔀 2026-11-17 — 네이버 날짜별 확정값을 그 날짜로, 매매기준율 포함). 구: 09:00 장중 값을 「어제」로.
 //   00:30 = 전날 마감이 확정된 뒤 · 09:00 = 재시도(한 페이지 10영업일을 매번 다시 넣어 빠진 날도 메운다).
