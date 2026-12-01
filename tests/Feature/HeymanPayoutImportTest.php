@@ -83,6 +83,8 @@ class HeymanPayoutImportTest extends TestCase
     /** 연결 = 처음 한 번 직접 고름(자동 매칭 없음) → 적용하면 기억해 다음부터 미리 골라 둔다 (jin 2026-11-04). */
     public function test_first_pick_is_manual_and_remembered_after_apply(): void
     {
+        // 화면은 「지난달」을 가져온다 — 이 테스트의 달(2026-10)이 지난달이 되게 고정(12월이 되자 깨졌다, 2026-12-01).
+        $this->travelTo('2026-11-15 10:00:00');
         config(['services.erp_peer.hmac_secret' => self::SECRET, 'services.erp_peer.heyman_url' => 'https://heyman.test']);
         $admin = User::factory()->create(['permission' => 'admin', 'role' => '관리', 'email_verified_at' => now()]);
         $live = Salesman::create(['name' => '무사백', 'type' => 'employee', 'is_active' => true, 'phone' => '010-2111-4540']);

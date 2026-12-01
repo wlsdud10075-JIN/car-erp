@@ -113,6 +113,8 @@ class ClaimUsageTest extends TestCase
     // 🧾 바이어 창 클레임 탭의 발생·사용 원장 (jin 2026-11-27 «적립금탭처럼 월별로») — 남은 금액 · 다음에 쓰일 클레임 · 달마다 묶은 내역
     public function test_buyer_claim_tab_lists_accruals_and_uses_by_month_with_running_balance(): void
     {
+        // 월초(1~5일)에 돌리면 「3일 전」이 지난달로 넘어가 달 묶음이 셋이 된다(2026-12-01 실측) — 달 중간으로 고정.
+        $this->travelTo(now()->startOfMonth()->addDays(19)->setTime(10, 0));
         $old = $this->claim(300, daysAgo: 40);                 // 지난달 발생
         $new = $this->claim(500, daysAgo: 3);                  // 이번 달 발생
         $this->claim(999, 'declined', daysAgo: 2);             // 기각 — 원장에는 안 들어간다
