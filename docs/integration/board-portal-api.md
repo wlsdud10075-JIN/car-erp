@@ -1108,10 +1108,12 @@ board 는 `error` 값을 사람 말로 바꿔 보여 준다(원문도 같이). �
   "paid_ratio": 0.91,                 // 1 − 집계 미수율(환율 없는 외화 차 제외). 판정 불가면 null
   "unpaid_vehicle_count": 3,          // 완납이 아닌 차(환율 없는 차 포함)
   "fx_missing_count": 1,              // 환율 미입력(완납 판정 불가)
-  "vehicle": {"vehicle_id":55,"currency":"USD","sale_total":12000,"unpaid":0,"unpaid_ratio":0.0,"fully_paid":true}   // 1번 길로 열렸을 때만, 아니면 null
+  "vehicle": {"vehicle_id":55,"currency":"USD","sale_total":12000,"unpaid":0,"unpaid_ratio":0.0,"fully_paid":true,
+              "margin_rate":0.035,"total_margin_krw":1234000}   // 1번 길로 열렸을 때만, 아니면 null · 마진 두 키는 2026-12-02 추가
 }}
 ```
 - 값은 전부 ERP 기존 값 그대로다 — `sale_total` = 총판매가(`sale_total_amount`) · `unpaid` = `sale_unpaid_amount`(통화 그대로, `by_currency` 에서는 차마다 0 아래로 안 내려간다 — 한 차의 과입금이 다른 차 미수를 깎지 않게) · `unpaid_ratio`·`fully_paid` = §3 `/receivables`·`/shippable` 과 같은 뜻 · `paid_ratio`(전체) = `Vehicle::aggregateUnpaidRatioPct`. 🚫 board 는 다시 계산·분류하지 않는다.
-- 🚫 연락처·주소·정산·마진·차량 목록 없음. 접근 기록 1행 `board_buyer_summary_read`(old = `salesman_email`, new = `vehicle:{id}` 또는 `claim-on-file`).
+- 💰 **마진은 클레임이 걸린 그 차 한 대만**(jin 2026-12-02 «마진율에 대한 금액도») — `vehicle.margin_rate`(비율, /settlements 와 같은 accessor) · `vehicle.total_margin_krw`(원화 정수, 그 차 정산 행의 총마진 — karaba 는 영업이익). 정산 행이 없거나 내수면 둘 다 null. 다시 계산한 값이 아니다(board 가 마진율 × 판매가로 만들면 정산환율이 달라 어긋난다). 🚫 영업에게 보이는 응답(/settlements · /payout-batches)에는 금액을 넣지 않는다 — 금액이 나가는 곳은 이 한 칸뿐이고, board 는 클레임 담당자·결재자 창에만 쓴다.
+- 🚫 연락처·주소·정산·차량 목록 없음(바이어 전체 합계에는 마진이 없다). 접근 기록 1행 `board_buyer_summary_read`(old = `salesman_email`, new = `vehicle:{id}` 또는 `claim-on-file`).
 - board 사용 조건 = 클레임 담당자 창(과 jin 이 정하면 결재 화면)만, 영업 화면 ❌, 접수·[ERP 다시 불러오기] 때 1회 읽어 클레임 행에 스냅샷.
 
