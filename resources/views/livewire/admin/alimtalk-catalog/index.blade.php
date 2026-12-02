@@ -607,19 +607,24 @@ new #[Layout('components.layouts.app')] class extends Component {
             $iv = in_array($this->sendInterval[$code] ?? 'daily', \App\Support\AlimtalkSchedule::INTERVALS, true) ? $this->sendInterval[$code] : 'daily';
             $anchor = trim((string) ($this->sendIntervalAnchor[$code] ?? ''));
             $this->resetErrorBag('sendIntervalAnchor.'.$code);   // 앞 저장의 오류가 남아 있으면 지운다
-            if ($iv === 'biweekly' && ! preg_match('/^\d{4}-\d{2}-\d{2}$/', $anchor)) {
+            // 첫 발송일은 평일만 — 예약이 평일에만 돌아 주말을 고르면 그 요일에는 나가지 않는다(2026-12-02 빈틈).
+            if ($iv !== 'daily' && ! \App\Support\AlimtalkSchedule::validAnchor($anchor)) {
                 $this->addError('sendIntervalAnchor.'.$code, __('alimtalk_catalog.interval_anchor_required'));
 
                 return;
             }
-            foreach (['alimtalk_interval_' => $iv, 'alimtalk_interval_anchor_' => $iv === 'biweekly' ? $anchor : ''] as $k => $val) {
+            // 주기나 첫 발송일이 바뀌면 「마지막으로 보낸 날」을 비운다 — 옛 주기의 기록으로 새 주기를 판정하지 않게.
+            $changed = $iv !== \App\Support\AlimtalkSchedule::interval($code)
+                || ($iv !== 'daily' ? $anchor : '') !== (\App\Support\AlimtalkSchedule::intervalAnchor($code)?->format('Y-m-d') ?? '');
+            $rows = ['alimtalk_interval_' => $iv, 'alimtalk_interval_anchor_' => $iv !== 'daily' ? $anchor : ''] + ($changed ? ['alimtalk_interval_last_' => ''] : []);
+            foreach ($rows as $k => $val) {
                 Setting::updateOrCreate(['key' => $k.$storeCode.'_'.$set], ['value' => $val, 'type' => 'string', 'description' => '알림톡 발송 주기 '.$storeCode.' ('.$set.')']);
             }
             // 후속본(v2)과 구 코드는 같은 설정을 본다 — 화면의 두 칸을 같이 맞춘다.
             foreach (array_keys($this->sendInterval) as $c) {
                 if (AlimtalkTemplates::baseCode($c) === $storeCode) {
                     $this->sendInterval[$c] = $iv;
-                    $this->sendIntervalAnchor[$c] = $iv === 'biweekly' ? $anchor : '';
+                    $this->sendIntervalAnchor[$c] = $iv !== 'daily' ? $anchor : '';
                 }
             }
         }
@@ -743,9 +748,10 @@ new #[Layout('components.layouts.app')] class extends Component {
                             <div class="flex flex-wrap items-center gap-2">
                                 <select wire:model.live="sendInterval.{{ $code }}" class="input-filter">
                                     <option value="daily">{{ __('alimtalk_catalog.interval_daily') }}</option>
+                                    <option value="weekly">{{ __('alimtalk_catalog.interval_weekly') }}</option>
                                     <option value="biweekly">{{ __('alimtalk_catalog.interval_biweekly') }}</option>
                                 </select>
-                                @if(($sendInterval[$code] ?? 'daily') === 'biweekly')
+                                @if(($sendInterval[$code] ?? 'daily') !== 'daily')
                                 <label class="text-gray-500">{{ __('alimtalk_catalog.interval_anchor') }}</label>
                                 <input type="date" wire:model="sendIntervalAnchor.{{ $code }}" class="input-filter" />
                                 @endif
@@ -753,7 +759,7 @@ new #[Layout('components.layouts.app')] class extends Component {
                             @error('sendIntervalAnchor.'.$code)<p class="mt-1 text-red-500">{{ $message }}</p>@enderror
                             @php $nextDue = \App\Support\AlimtalkSchedule::nextDue($code); @endphp
                             <p class="mt-1 text-[11px] text-gray-500">
-                                {{ $nextDue ? __('alimtalk_catalog.interval_next', ['date' => $nextDue->format('Y-m-d'), 'dow' => ['일', '월', '화', '수', '목', '금', '토'][$nextDue->dayOfWeek]]) : __('alimtalk_catalog.interval_note') }}
+                                {{ $nextDue ? __('alimtalk_catalog.interval_next', ['date' => $nextDue->format('Y-m-d'), 'dow' => ['일', '월', '화', '수', '목', '금', '토'][$nextDue->dayOfWeek], 'days' => \App\Support\AlimtalkSchedule::INTERVAL_DAYS[\App\Support\AlimtalkSchedule::interval($code)] ?? 14]) : __('alimtalk_catalog.interval_note') }}
                             </p>
                         </div>
                         @endif
