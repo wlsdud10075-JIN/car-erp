@@ -6,6 +6,7 @@ use App\Models\Vehicle;
 use App\Services\BizmAlimtalkService;
 use App\Services\LockThresholdResolver;
 use App\Support\AlimtalkRecipients;
+use App\Support\AlimtalkSchedule;
 use App\Support\AlimtalkText;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
@@ -34,7 +35,8 @@ class AlimtalkDepositCash extends Command
             // 🔇 둘 다 꺼졌으면 대상을 모으지도 않는다 (jin 2026-10-19). 하나만 꺼졌으면 그쪽만 아래에서 건너뛴다.
             $svcGate = BizmAlimtalkService::active();
             $dueOn = $svcGate->canSend('erp_deposit_cash_due');
-            $overdueOn = $svcGate->canSend('erp_deposit_cash_overdue');
+            // 🗓️ 「초과」만 회사별 발송 주기를 탄다(jin 2026-12-02) — 「독촉」은 5~9일째 5일 창이라 주기를 늘리면 한 번도 못 받는 차가 생긴다.
+            $overdueOn = $svcGate->canSend('erp_deposit_cash_overdue') && AlimtalkSchedule::claim('erp_deposit_cash_overdue');
             if (! $dueOn && ! $overdueOn) {
                 $this->info('deposit-cash: 꺼짐·미설정 — skip.');
 

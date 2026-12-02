@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\Vehicle;
 use App\Services\BizmAlimtalkService;
 use App\Support\AlimtalkRecipients;
+use App\Support\AlimtalkSchedule;
 use App\Support\AlimtalkText;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
@@ -26,6 +27,13 @@ class AlimtalkSaleUnpaid extends Command
             // 🔇 꺼진 알림은 대상을 모으지도 않는다 — 「건너뜀」 행도 안 남긴다 (jin 2026-10-19, BizmAlimtalkService::canSend).
             if (! BizmAlimtalkService::active()->canSend('erp_sale_unpaid')) {
                 $this->info('sale-unpaid: 꺼짐·미설정 — skip.');
+
+                return self::SUCCESS;
+            }
+
+            // 🗓️ 회사별 발송 주기(jin 2026-12-02) — 보내는 날이 아니면 조용히 넘어간다(「건너뜀」 행도 안 남긴다).
+            if (! AlimtalkSchedule::claim('erp_sale_unpaid')) {
+                $this->info('sale-unpaid: 주기 설정 — 오늘은 보내는 날이 아님.');
 
                 return self::SUCCESS;
             }

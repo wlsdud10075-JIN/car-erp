@@ -38,9 +38,9 @@ class AlimtalkReceivableStatus extends Command
             }
 
             // 🗓️ 회사별 발송 주기(jin 2026-12-02 «2주에 한 번») — 보내는 날이 아니면 조용히 넘어간다(「건너뜀」 행도 안 남긴다).
-            if (! AlimtalkSchedule::dueOn('erp_receivable_status')) {
+            if (! AlimtalkSchedule::claim('erp_receivable_status')) {
                 $next = AlimtalkSchedule::nextDue('erp_receivable_status');
-                $this->info('receivable-status: 2주 주기 — 오늘은 보내는 날이 아님'.($next ? ' (다음 '.$next->format('Y-m-d').')' : '').'.');
+                $this->info('receivable-status: 주기 설정 — 오늘은 보내는 날이 아님'.($next ? ' (다음 '.$next->format('Y-m-d').')' : '').'.');
 
                 return self::SUCCESS;
             }

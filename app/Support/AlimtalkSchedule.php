@@ -36,19 +36,31 @@ class AlimtalkSchedule
     public const CATCHUP_MINUTES = 10;
 
     /**
-     * 🗓️ **발송 주기를 회사별로 고를 수 있는 알림** (jin 2026-12-02 «대표에게 가는 채권관리 현황은 2주에 한 번으로»).
-     *   매일(평일) 도는 예약은 그대로 두고, 커맨드가 「오늘이 보내는 날인가」를 여기에 묻는다 — 회사마다 다르게 둘 수 있다.
-     *   설정 = 알림톡 안내 화면(시스템관리자)의 그 알림 칸. 키: `alimtalk_interval_{code}_{set}`(daily·biweekly) ·
-     *   `alimtalk_interval_anchor_{code}_{set}`(첫 발송일 Y-m-d — 그날부터 14일마다). 후속본(v2)은 구 코드 키를 같이 쓴다.
-     *   미설정·기준일 없음 = 매일(종전 그대로 — 배포만으로는 아무것도 안 바뀐다).
+     * 🗓️ **발송 주기를 회사별로 고를 수 있는 알림** (jin 2026-12-02 «대표에게 가는 채권관리 현황은 2주에 한 번으로» →
+     *    같은 날 «바로 넣어도 되는 것 4종 먼저» — 매입미지급 · 판매미입금 · 일일요약 · 보증금매입초과).
+     *   매일(평일) 도는 예약은 그대로 두고, 커맨드가 「오늘이 보내는 날인가」를 여기에 묻는다(`claim`) — 회사마다 다르게 둘 수 있다.
+     *   설정 = 알림톡 안내 화면(시스템관리자)의 그 알림 칸. 키: `alimtalk_interval_{code}_{set}`(daily · weekly · biweekly) ·
+     *   `alimtalk_interval_anchor_{code}_{set}`(첫 발송일 Y-m-d — 그날부터 7일/14일마다) · `alimtalk_interval_last_{code}_{set}`(마지막으로 보낸 날).
+     *   후속본(v2)은 구 코드 키를 같이 쓴다. 미설정 · 첫 발송일 없음 = 매일(종전 그대로 — 배포만으로는 아무것도 안 바뀐다).
+     *
+     * 🚫 여기 넣지 않는 알림(2026-12-02 분석): 선적임박미수(창 6일) · 보증금매입독촉(창 5일) — 주기가 창보다 길면 한 번도 안 실리는 차가 생긴다.
+     *    말소필요(며칠째인지에 따라 받는 사람이 넓어진다) · ETA 잔금(창 11일 — 2주 불가) · 주간 3종 · 월결산도 지금 구조로는 안 된다.
      */
-    public const INTERVAL_CODES = ['erp_receivable_status'];
+    public const INTERVAL_CODES = ['erp_receivable_status', 'erp_daily_summary', 'erp_sale_unpaid', 'erp_purchase_unpaid', 'erp_deposit_cash_overdue'];
 
-    public const INTERVALS = ['daily', 'biweekly'];
+    /** 주기 => 며칠마다. daily 는 주기 판정을 타지 않는다. */
+    public const INTERVAL_DAYS = ['daily' => 1, 'weekly' => 7, 'biweekly' => 14];
+
+    public const INTERVALS = ['daily', 'weekly', 'biweekly'];
 
     public static function supportsInterval(string $code): bool
     {
         return in_array(AlimtalkTemplates::baseCode($code), self::INTERVAL_CODES, true);
+    }
+
+    private static function intervalKey(string $kind, string $code): string
+    {
+        return 'alimtalk_interval_'.$kind.AlimtalkTemplates::baseCode($code).'_'.Setting::companyTemplateSet();
     }
 
     public static function interval(string $code): string
@@ -56,53 +68,95 @@ class AlimtalkSchedule
         if (! self::supportsInterval($code)) {
             return 'daily';
         }
-        $v = (string) Setting::get('alimtalk_interval_'.AlimtalkTemplates::baseCode($code).'_'.Setting::companyTemplateSet(), 'daily');
+        $v = (string) Setting::get(self::intervalKey('', $code), 'daily');
 
         return in_array($v, self::INTERVALS, true) ? $v : 'daily';
     }
 
-    /** 2주 주기의 첫 발송일 — 비었거나 날짜가 아니면 null(그러면 매일로 본다). */
+    /** 주기의 첫 발송일 — 비었거나 날짜가 아니면 null(그러면 매일로 본다). */
     public static function intervalAnchor(string $code): ?Carbon
     {
-        $raw = trim((string) Setting::get('alimtalk_interval_anchor_'.AlimtalkTemplates::baseCode($code).'_'.Setting::companyTemplateSet(), ''));
-        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw)) {
-            return null;
-        }
-
-        return Carbon::createFromFormat('Y-m-d', $raw)->startOfDay();
+        return self::dateSetting(self::intervalKey('anchor_', $code));
     }
 
-    /** 오늘(또는 그날)이 보내는 날인가 — 매일이면 항상 참, 2주 주기면 기준일과 그 뒤 14일마다. */
+    /** 마지막으로 보낸 날(주기 알림만 적는다) — 놓친 날을 따라 보내는 판정에 쓴다. */
+    public static function intervalLastSent(string $code): ?Carbon
+    {
+        return self::dateSetting(self::intervalKey('last_', $code));
+    }
+
+    private static function dateSetting(string $key): ?Carbon
+    {
+        $raw = trim((string) Setting::get($key, ''));
+
+        return preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw) ? Carbon::createFromFormat('Y-m-d', $raw)->startOfDay() : null;
+    }
+
+    /** 첫 발송일로 쓸 수 있는 날인가 — 예약이 평일에만 돌아 주말을 고르면 그 요일에는 영영 안 나간다. */
+    public static function validAnchor(string $ymd): bool
+    {
+        return preg_match('/^\d{4}-\d{2}-\d{2}$/', $ymd) === 1 && Carbon::createFromFormat('Y-m-d', $ymd)->isWeekday();
+    }
+
+    /**
+     * 오늘(또는 그날)이 보내는 날인가.
+     *   매일 = 항상 참. 주 1회 · 2주 = 첫 발송일과 그 뒤 7일/14일마다.
+     *   🩹 **놓친 날은 따라 보낸다** — 가장 최근 「보내는 날」 이후로 보낸 기록이 없으면 그 뒤 첫 실행 날이 보내는 날이 된다
+     *      (서버가 그날 내내 멈춰 있었을 때 다음 주기까지 2~4주 비는 것을 막는다). 그날 안에서는 계속 참이다(+10분 따라잡기 실행).
+     */
     public static function dueOn(string $code, ?Carbon $day = null): bool
     {
-        if (self::interval($code) !== 'biweekly') {
-            return true;
-        }
+        $every = self::INTERVAL_DAYS[self::interval($code)] ?? 1;
         $anchor = self::intervalAnchor($code);
-        if ($anchor === null) {
-            return true;   // 기준일이 없으면 종전대로 매일 — 「아무도 안 받는」 상태를 만들지 않는다
+        if ($every <= 1 || $anchor === null) {
+            return true;   // 매일, 또는 첫 발송일이 없으면 종전대로 매일 — 「아무도 안 받는」 상태를 만들지 않는다
         }
         $day = ($day ?? now())->copy()->startOfDay();
         if ($day->lt($anchor)) {
             return false;
         }
+        $lastDue = $anchor->copy()->addDays(intdiv((int) $anchor->diffInDays($day), $every) * $every);   // 오늘 이전의 가장 최근 「보내는 날」
+        $last = self::intervalLastSent($code);
 
-        return ((int) $anchor->diffInDays($day)) % 14 === 0;
+        return $last === null ? $day->eq($lastDue) || $day->gt($lastDue)   // 한 번도 안 보냈다 — 첫 발송일(또는 그 뒤 첫 실행 날)
+            : ($last->eq($day) || $last->lt($lastDue));                    // 오늘 이미 보냈다(따라잡기 실행) · 최근 보내는 날 몫을 아직 안 보냈다
+    }
+
+    /**
+     * 커맨드용 — 오늘 보내는 날이면 참을 돌려주고 「보냈다」를 적는다(주기 알림만). 보낼 차가 없어 실제로 0통이어도 그 회차는 지나간 것이다.
+     * 매일 주기는 아무것도 적지 않는다.
+     */
+    public static function claim(string $code): bool
+    {
+        if (! self::dueOn($code)) {
+            return false;
+        }
+        if ((self::INTERVAL_DAYS[self::interval($code)] ?? 1) > 1 && self::intervalAnchor($code) !== null) {
+            $today = now()->format('Y-m-d');
+            if (self::intervalLastSent($code)?->format('Y-m-d') !== $today) {
+                Setting::updateOrCreate(['key' => self::intervalKey('last_', $code)], ['value' => $today, 'type' => 'string', 'description' => '알림톡 주기 — 마지막으로 보낸 날']);
+            }
+        }
+
+        return true;
     }
 
     /** 다음 보내는 날(오늘 포함) — 안내 화면 표시용. 매일이면 null. */
     public static function nextDue(string $code, ?Carbon $from = null): ?Carbon
     {
-        if (self::interval($code) !== 'biweekly' || ($anchor = self::intervalAnchor($code)) === null) {
+        $every = self::INTERVAL_DAYS[self::interval($code)] ?? 1;
+        if ($every <= 1 || ($anchor = self::intervalAnchor($code)) === null) {
             return null;
         }
         $day = ($from ?? now())->copy()->startOfDay();
         if ($day->lte($anchor)) {
             return $anchor;
         }
-        $passed = (int) $anchor->diffInDays($day);
+        if (self::dueOn($code, $day)) {
+            return $day;
+        }
 
-        return $anchor->copy()->addDays((int) (ceil($passed / 14) * 14));
+        return $anchor->copy()->addDays((int) (ceil(((int) $anchor->diffInDays($day)) / $every) * $every));
     }
 
     public static function catchupAt(string $at): string
