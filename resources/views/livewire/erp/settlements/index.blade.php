@@ -586,6 +586,10 @@ new #[Layout('components.layouts.app')] class extends Component
         $this->gateReason = '';
         unset($this->settlements, $this->salesmanSummaries, $this->leaverRows, $this->leaverOpenCount);
         if ($this->showGateCandidates) {
+            // 검색어를 지우고 전체 목록 첫 쪽으로 돌아간다 (jin 2026-12-02 — 검색한 채로 남으면
+            //   방금 처리한 차가 빠진 「결과 없음」 화면이 되어 다음 차를 찾기 불편했다).
+            $this->gateSearch = '';
+            $this->gatePage = 1;
             $this->loadGateCandidates();   // 방금 만든 건은 목록에서 빠진다
         }
         session()->flash('success', __('settlement.gate.done'));
@@ -2537,7 +2541,7 @@ new #[Layout('components.layouts.app')] class extends Component
     <div class="card max-h-[90vh] w-full max-w-2xl overflow-y-auto" data-leaver-modal>
         <div class="flex items-center justify-between">
             <h3 class="text-sm font-bold text-gray-800">{{ __('settlement.batch.leaver_modal_title', ['name' => $lp['name']]) }}</h3>
-            <button type="button" wire:click="closeLeaverModal" class="text-gray-400 hover:text-gray-600">&times;</button>
+            <x-erp.modal-close wire:click="closeLeaverModal" />
         </div>
 
         <div class="mt-3 rounded-md bg-gray-50 px-3 py-2 text-xs">
@@ -2657,7 +2661,7 @@ new #[Layout('components.layouts.app')] class extends Component
     <div class="card max-h-[90vh] w-full max-w-2xl overflow-y-auto">
         <div class="flex items-center justify-between">
             <h3 class="text-sm font-bold text-gray-800">{{ __('settlement.batch.close_modal_title', ['month' => $monthFilter]) }}</h3>
-            <button type="button" wire:click="closeCloseSecondaryModal" class="text-gray-400 hover:text-gray-600">&times;</button>
+            <x-erp.modal-close wire:click="closeCloseSecondaryModal" />
         </div>
 
         <div class="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
@@ -2737,7 +2741,7 @@ new #[Layout('components.layouts.app')] class extends Component
     <div class="card max-h-[90vh] w-full max-w-2xl overflow-y-auto">
         <div class="flex items-center justify-between">
             <h3 class="text-sm font-bold text-gray-800">{{ __('settlement.batch.modal_title', ['month' => $monthFilter]) }}</h3>
-            <button type="button" wire:click="closeSubmitModal" class="text-gray-400 hover:text-gray-600">&times;</button>
+            <x-erp.modal-close wire:click="closeSubmitModal" />
         </div>
 
         {{-- 대상 정산 --}}
@@ -3341,7 +3345,12 @@ new #[Layout('components.layouts.app')] class extends Component
      정산이 **아예 안 생긴** 차를 사유만 쓰고 자동 생성과 똑같이 만든다.
      🚫 수동 「신규 정산」 폼으로 대신하지 말 것 — 거긴 귀속월이 완납월이 아니라 생성월이 된다. --}}
 @if($showGateCandidates)
-<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3" wire:click.self="closeGateCandidates">
+{{-- ⚠️ 바깥을 눌러 닫기는 「누르기 시작도 바깥」일 때만 (2026-12-02) — `wire:click.self` 만 두면 검색 칸에서
+     글자를 끌어 고르다 바깥에서 손을 떼는 순간 창이 닫혔다(실무자 제보 «다른 차량 검색하면 창이 사라진다»). --}}
+<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3"
+     x-data="{ downOutside: false }"
+     @mousedown="downOutside = ($event.target === $el)"
+     @click.self="if (downOutside) { $wire.closeGateCandidates() }" data-gate-backdrop>
     {{-- 머리(제목·검색)와 바닥(페이지)을 고정하고 가운데만 굴리는 형태.
          ⚠️ `min-h-0` 은 **보험이다** — 스크롤 칸 자신이 `overflow-y-auto` 면 사양상 최소높이가
             이미 0 이라 없어도 굴러간다(2026-09-14 정정, SKILLS §8 #96). 진짜 필요한 경우는
@@ -3352,7 +3361,7 @@ new #[Layout('components.layouts.app')] class extends Component
                 <h3 class="text-base font-bold text-gray-800">{{ __('settlement.gate.candidates_title') }}</h3>
                 <p class="mt-0.5 text-xs text-gray-500">{{ __('settlement.gate.candidates_desc') }}</p>
             </div>
-            <button wire:click="closeGateCandidates" class="text-gray-400 hover:text-gray-600">&times;</button>
+            <x-erp.modal-close wire:click="closeGateCandidates" data-gate-close />
         </div>
 
         {{-- 검색 + 건수 + 새로고침 (고정 머리) --}}
@@ -3425,12 +3434,12 @@ new #[Layout('components.layouts.app')] class extends Component
 
         {{-- 페이지 (고정 바닥) — 화면에 다 안 들어오는 걸 스크롤로만 버티게 하지 않는다. --}}
         @if($gatePages > 1)
-        <div class="flex items-center justify-between border-t px-5 py-2 text-xs text-gray-500">
+        <div class="flex items-center justify-between border-t px-5 py-3 text-sm text-gray-600">
             <button type="button" wire:click="gatePageMove(-1)" @disabled($gatePage <= 1)
-                    class="rounded border border-gray-300 bg-white px-2 py-1 disabled:opacity-40">&lsaquo;</button>
-            <span>{{ $gatePage }} / {{ $gatePages }}</span>
+                    class="min-w-[88px] rounded-lg border border-gray-300 bg-white px-4 py-2 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40" data-gate-prev>&lsaquo; {{ __('settlement.gate.page_prev') }}</button>
+            <span class="font-medium">{{ $gatePage }} / {{ $gatePages }}</span>
             <button type="button" wire:click="gatePageMove(1)" @disabled($gatePage >= $gatePages)
-                    class="rounded border border-gray-300 bg-white px-2 py-1 disabled:opacity-40">&rsaquo;</button>
+                    class="min-w-[88px] rounded-lg border border-gray-300 bg-white px-4 py-2 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40" data-gate-next>{{ __('settlement.gate.page_next') }} &rsaquo;</button>
         </div>
         @endif
     </div>
@@ -3494,9 +3503,7 @@ new #[Layout('components.layouts.app')] class extends Component
     {{-- 헤더 --}}
     <div class="flex items-center justify-between border-b px-5 py-4">
         <h2 class="text-base font-bold text-gray-800">{{ $editingId ? __('settlement.panel_title_edit') : __('settlement.panel_title_add') }}</h2>
-        <button wire:click="close" class="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100">
-            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-        </button>
+        <x-erp.modal-close wire:click="close" />
     </div>
 
     {{-- Validation 에러 박스 (큐 14-4-2 — Settlement::saving 가드 throw 잡힘) --}}

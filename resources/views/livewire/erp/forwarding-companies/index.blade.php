@@ -895,9 +895,7 @@ new #[Layout('components.layouts.app')] class extends Component {
 
     <div class="flex items-center justify-between border-b px-5 py-4">
         <h2 class="text-base font-bold text-gray-800">{{ $editingId ? __('forwarding.panel_edit') : __('forwarding.add') }}</h2>
-        <button @click="attemptClose()" class="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100">
-            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-        </button>
+        <x-erp.modal-close @click="attemptClose()" />
     </div>
 
     <div class="flex-1 overflow-y-auto px-5 py-5 space-y-3">

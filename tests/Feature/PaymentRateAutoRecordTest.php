@@ -11,10 +11,12 @@ use App\Models\Setting;
 use App\Models\Settlement;
 use App\Models\User;
 use App\Models\Vehicle;
+use App\Services\PaymentConfirmationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Livewire\Volt\Volt;
 use Tests\TestCase;
 
@@ -150,6 +152,95 @@ class PaymentRateAutoRecordTest extends TestCase
         $this->assertEqualsWithDelta(1324.0, (float) $fp->exchange_rate, 0.001, '사람이 적은 1399 대신 전날 마감');
         $this->assertSame('2026-12-01', $fp->rate_source_date->toDateString());
         $this->assertEqualsWithDelta(1324.0, (float) $h->fresh()->exchange_rate, 0.001, '회수 줄도 같은 값');
+    }
+
+    // ── 2026-12-02 점검에서 나온 5가지 ─────────────────────────────
+
+    /** 💴 엔화 수집값은 100엔당 — 100엔당 값의 소수점을 버리고 100 으로 나눠 1엔당으로 적는다. */
+    public function test_yen_is_recorded_per_one_yen(): void
+    {
+        DailyExchangeRate::create(['currency' => 'JPY', 'rate_date' => '2026-12-01', 'rate' => 823.21, 'base_rate' => 831.35, 'source' => 'test']);
+        $this->settings('2026-12-01', 'base');
+
+        $f = FinalPayment::autoRateFields('JPY', '2026-12-02');
+        $this->assertEqualsWithDelta(8.31, $f['exchange_rate'], 0.00001, '831.35 → 831 → 8.31 (그냥 버리면 8, 안 나누면 831)');
+        $this->assertSame('2026-12-01', $f['rate_source_date']);
+        $this->assertSame(1337.0, FinalPayment::autoRateFields('USD', '2026-12-02')['exchange_rate'], '다른 통화는 종전대로 1단위당');
+    }
+
+    /** 🔇 입금일을 치는 도중의 미완성 값은 조회도 경고도 하지 않는다. */
+    public function test_an_unfinished_date_is_ignored_without_a_warning(): void
+    {
+        $this->settings('2026-12-01');
+        Log::spy();
+
+        foreach (['2', '2026', '2026112', '2026-13-40'] as $typing) {
+            $this->assertSame([], FinalPayment::autoRateFields('USD', $typing), $typing);
+        }
+        Log::shouldNotHaveReceived('warning');
+
+        // 날짜는 맞는데 마감값이 없을 때만 경고가 남는다
+        $this->assertSame([], FinalPayment::autoRateFields('USD', '2026-01-05'));
+        Log::shouldHaveReceived('warning')->once();
+    }
+
+    /** 재무처리 「수정」 — 미확정 줄의 입금일을 바꾸면 환율도 그 날짜 전날 마감으로 다시 적힌다. 확정 줄은 그대로. */
+    public function test_editing_the_date_in_finance_refreshes_the_rate_of_an_unconfirmed_row(): void
+    {
+        $this->settings('2026-12-01');
+        $this->actingAs($this->admin());
+        $v = $this->vehicle();
+        $fp = FinalPayment::create(['vehicle_id' => $v->id, 'type' => 'balance', 'amount' => 1000, 'payment_date' => '2026-12-02',
+            'exchange_rate' => 1324, 'rate_source_date' => '2026-12-01', 'rate_kind' => 'receive']);
+
+        Volt::test('erp.transfers.index')->set('tabType', 'sale_payment')
+            ->call('openEditPaymentModal', $fp->id)->set('editDate', '2026-11-30')->call('saveEditedPayment')->assertHasNoErrors();
+
+        $fp->refresh();
+        $this->assertSame('2026-11-30', $fp->payment_date->toDateString());
+        $this->assertEqualsWithDelta(1320.0, (float) $fp->exchange_rate, 0.001, '월요일 입금 = 금요일(11-27) 마감 1320.5 → 1320');
+        $this->assertSame('2026-11-27', $fp->rate_source_date->toDateString());
+        $this->assertEqualsWithDelta(1_320_000.0, (float) $fp->amount_krw, 0.01);
+    }
+
+    /** 환율이 빈 미확정 줄은 확정하는 순간 채워진다 — 빈 채 확정되면 그 뒤엔 고칠 길이 없다. */
+    public function test_confirming_a_row_with_no_rate_fills_it(): void
+    {
+        $this->settings('2026-12-01');
+        $admin = $this->admin();
+        $this->actingAs($admin);
+        $v = $this->vehicle();
+        $fp = FinalPayment::create(['vehicle_id' => $v->id, 'type' => 'balance', 'amount' => 1000, 'payment_date' => '2026-12-02']);
+        $this->assertNull($fp->fresh()->exchange_rate);
+
+        app(PaymentConfirmationService::class)->confirmPayment($fp, $admin);
+
+        $fp->refresh();
+        $this->assertNotNull($fp->confirmed_at);
+        $this->assertEqualsWithDelta(1324.0, (float) $fp->exchange_rate, 0.001);
+        $this->assertSame('2026-12-01', $fp->rate_source_date->toDateString());
+        $this->assertEqualsWithDelta(1_324_000.0, (float) $fp->amount_krw, 0.01);
+    }
+
+    /** 채권관리에서 금액만 고쳐도 입금 줄의 원화 환산이 따라온다(환율은 그대로). */
+    public function test_changing_only_the_amount_in_receivables_keeps_the_won_value_in_step(): void
+    {
+        $this->settings('2026-12-01');
+        $user = $this->admin();
+        $this->actingAs($user);
+        $v = $this->vehicle();
+        $h = ReceivableHistory::create(['vehicle_id' => $v->id, 'collected_at' => '2026-12-02', 'collector_id' => $user->id, 'method' => 'deposit', 'amount' => 500]);
+        $fpId = $h->fresh()->final_payment_id;
+        $this->assertEqualsWithDelta(662_000.0, (float) FinalPayment::find($fpId)->amount_krw, 0.01);
+
+        $h = $h->fresh();
+        $h->amount = 700;
+        $h->save();
+
+        $fp = FinalPayment::find($fpId);
+        $this->assertEqualsWithDelta(700.0, (float) $fp->amount, 0.001);
+        $this->assertEqualsWithDelta(1324.0, (float) $fp->exchange_rate, 0.001, '환율은 그대로');
+        $this->assertEqualsWithDelta(926_800.0, (float) $fp->amount_krw, 0.01, '700 × 1324');
     }
 
     public function test_company_profit_gets_the_fx_of_settlements_that_excluded_it(): void

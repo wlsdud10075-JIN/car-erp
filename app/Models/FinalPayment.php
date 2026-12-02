@@ -67,8 +67,14 @@ class FinalPayment extends Model
         if ($currency === 'KRW' || ! $paymentDate) {
             return [];
         }
+        // 🔇 입금일을 치는 도중의 미완성 값("2"·"2026"·"2026112")은 조회하지 않는다 (2026-12-02 — 운영 로그에
+        //    「환율 없음」 경고가 글자마다 남아 진짜 경고와 섞였다). 날짜가 다 차면 화면 훅·저장이 다시 부른다.
+        $day = substr($paymentDate, 0, 10);
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $day) || ! checkdate((int) substr($day, 5, 2), (int) substr($day, 8, 2), (int) substr($day, 0, 4))) {
+            return [];
+        }
         $kind = Setting::paymentRateKind();
-        $hit = DailyExchangeRate::closingBefore($currency, substr($paymentDate, 0, 10), $kind);
+        $hit = DailyExchangeRate::closingBefore($currency, $day, $kind);
         if ($hit === null) {
             Log::warning('판매잔금 자동 환율 없음', ['currency' => $currency, 'payment_date' => $paymentDate, 'kind' => $kind]);
 
@@ -78,7 +84,30 @@ class FinalPayment extends Model
         // ✂️ 소수점 아래는 버린다 (jin 2026-11-27 «판매잔금에 들어갈 때 소숫점은 절삭») — 1,474.64 → 1,474.
         //    반올림이 아니라 버림이다. 수집해 둔 마감환율(daily_exchange_rates)과 대시보드·board 표시는 원래 값 그대로이고,
         //    입금 줄에 「적히는 값」만 정수다. 출처(rate_source_date·rate_kind)는 그대로 남아 원래 값을 되짚을 수 있다.
-        return ['exchange_rate' => (float) floor($hit['rate']), 'rate_source_date' => $hit['date'], 'rate_kind' => $kind];
+        //    💴 엔화는 수집값이 **100엔당**(네이버 관례 — 831.35)이고 차량 판매환율은 1엔당(8.31)이다 (2026-12-02).
+        //       100엔당 값의 소수점을 버린 뒤 100 으로 나눈다(831.35 → 8.31). 그냥 버리면 8 이 되어 약 4% 가 사라지고,
+        //       나누지 않으면 원화 환산이 100배가 된다 — 칸이 숨어 있어 사람이 고칠 수도 없다.
+        $rate = floor($hit['rate']) / self::rateUnit($currency);
+
+        return ['exchange_rate' => (float) $rate, 'rate_source_date' => $hit['date'], 'rate_kind' => $kind];
+    }
+
+    /** 수집 환율의 단위 — 엔화만 100엔당, 그 밖은 1단위당. */
+    public static function rateUnit(string $currency): int
+    {
+        return $currency === 'JPY' ? 100 : 1;
+    }
+
+    /**
+     * 기존 입금 줄의 환율을 다시 정할 때 — 찾으면 그 값, 못 찾으면 **세 칸을 같이 비운다**.
+     *   환율만 비우면 옛 출처(rate_source_date·rate_kind)가 남아 「그 날짜 마감값이 적힌 줄」처럼 보인다.
+     *
+     * @return array{exchange_rate: float|null, rate_source_date: string|null, rate_kind: string|null}
+     */
+    public static function autoRateFieldsOrBlank(string $currency, ?string $paymentDate): array
+    {
+        return self::autoRateFields($currency, $paymentDate)
+            ?: ['exchange_rate' => null, 'rate_source_date' => null, 'rate_kind' => null];
     }
 
     /**

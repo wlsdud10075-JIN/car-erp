@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\AuditLog;
 use App\Models\FinalPayment;
 use App\Models\PurchaseBalancePayment;
+use App\Models\Setting;
 use App\Models\User;
 use App\Models\Vehicle;
 use DomainException;
@@ -62,7 +63,14 @@ class PaymentConfirmationService
             if ($locked === null || $locked->confirmed_at !== null) {
                 throw new DomainException('이미 재무 확정된 잔금입니다 (재확정 차단).');
             }
-            $locked->update([
+            // 💱 자동 기록 기간 — 환율이 빈 채 확정되면 그 뒤로는 화면에서 채울 길이 없다(확정 줄은 안 건드린다).
+            //    확정하는 순간 「입금일 전날 마감」을 한 번 더 찾아 적는다 (2026-12-02). 그래도 못 찾으면 종전대로 빈 채 확정.
+            $rateFields = [];
+            $cur = $locked->vehicle?->currency;
+            if ($locked->exchange_rate === null && $cur && $cur !== 'KRW' && Setting::paymentRateAutoActive()) {
+                $rateFields = FinalPayment::autoRateFields($cur, $locked->payment_date?->toDateString());
+            }
+            $locked->update($rateFields + [
                 'confirmed_by_user_id' => $financeUser->id,
                 'confirmed_at' => now(),
                 'finance_note' => $note,

@@ -425,12 +425,18 @@ new #[Layout('components.layouts.app')] class extends Component {
 
         $kept = $this->accumIdList();
         [$search, $vin, $ids] = [$this->search, $this->vinSearch, $this->ids];
-        // 차번호 OR 차대번호 통합검색(종전 그대로). 쌓인 셋 밖에서 찾아야 하므로 ids 는 잠시 비운다.
-        $this->search = $term;
-        $this->vinSearch = $term;
+        // 🎯 차량번호 OR 차대번호 **두 칸만** 본다 (jin 2026-12-02 «차대번호 검색하는데 다른 것이 같이 검색된다»).
+        //    구: 메인 검색칸과 같은 넓은 검색(브랜드·차종·소유자·신고번호·선박·컨테이너·B/L·구입처·송금인·발송번호)이라
+        //    차대번호 끝자리가 컨테이너번호·B/L 번호 같은 다른 칸에 걸린 차까지 쌓였다. 메인 검색칸은 종전대로 넓다.
+        //    쌓인 셋 밖에서 찾아야 하므로 ids 는 잠시 비우고, 메인 검색어도 섞이지 않게 비운다.
+        $this->search = '';
+        $this->vinSearch = '';
         $this->ids = '';
         try {
-            $found = $this->filteredVehicleQuery()->limit(self::ACCUM_MAX_PER_SEARCH + 1)
+            $found = $this->filteredVehicleQuery()
+                ->where(fn ($q) => $q->where('vehicles.vehicle_number', 'like', SearchTerm::like($term))
+                    ->orWhere('vehicles.nice_reg_vin', 'like', SearchTerm::like($term)))
+                ->limit(self::ACCUM_MAX_PER_SEARCH + 1)
                 ->pluck('id')->map(fn ($id) => (int) $id)->all();
         } finally {
             [$this->search, $this->vinSearch, $this->ids] = [$search, $vin, $ids];
@@ -7483,7 +7489,7 @@ new #[Layout('components.layouts.app')] class extends Component {
                     if ($rateAuto && $dbFp) {
                         $dateChanged = optional($dbFp->payment_date)->toDateString() !== ($dt ? substr((string) $dt, 0, 10) : null);
                         $rateFields = ($dbFp->confirmed_at === null && ($dateChanged || $dbFp->exchange_rate === null))
-                            ? (\App\Models\FinalPayment::autoRateFields($this->currency, $dt ? (string) $dt : null) ?: ['exchange_rate' => null])
+                            ? \App\Models\FinalPayment::autoRateFieldsOrBlank($this->currency, $dt ? (string) $dt : null)
                             : ['exchange_rate' => $dbFp->exchange_rate];
                     }
                     $rateForKrw = $rateFields['exchange_rate'] !== null ? (float) $rateFields['exchange_rate'] : null;
@@ -10207,9 +10213,7 @@ function vehicleColumnsToggle(columns, serverKnows) {
                 @endif
             </div>
         </div>
-        <button @click="attemptClose()" class="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100">
-            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-        </button>
+        <x-erp.modal-close @click="attemptClose()" />
     </div>
 
     {{-- 동시 편집 잠금 — 하트비트는 **루트 wire:poll** 이 겸한다(2026-09-12). 여기선 읽기전용 배너만. --}}
@@ -12812,7 +12816,7 @@ function vehicleColumnsToggle(columns, serverKnows) {
     <div class="card w-full max-w-lg max-h-[90vh] overflow-y-auto">
         <div class="mb-3 flex items-center justify-between">
             <h3 class="text-base font-bold text-gray-800">{{ __('vehicle.mail.modal_title') }}</h3>
-            <button type="button" wire:click="closeMailModal" class="text-xl leading-none text-gray-400 hover:text-gray-600">×</button>
+            <x-erp.modal-close wire:click="closeMailModal" />
         </div>
 
         @if ($mailNotice)
@@ -12885,7 +12889,7 @@ function vehicleColumnsToggle(columns, serverKnows) {
     <div class="card w-full max-w-2xl max-h-[90vh] overflow-y-auto">
         <div class="mb-3 flex items-center justify-between">
             <h3 class="text-base font-bold text-gray-800">🔎 {{ __('vehicle.wonbu.modal_title') }}</h3>
-            <button type="button" wire:click="closeWonbuModal" class="text-xl leading-none text-gray-400 hover:text-gray-600">×</button>
+            <x-erp.modal-close wire:click="closeWonbuModal" />
         </div>
 
         @if ($wonbuError)
@@ -14064,7 +14068,7 @@ function vehicleColumnsToggle(columns, serverKnows) {
     <div class="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-lg bg-white p-5 shadow-xl">
         <div class="mb-3 flex items-center justify-between">
             <h3 class="text-base font-bold text-gray-800">📮 {{ __('vehicle.ship_import.title') }}</h3>
-            <button type="button" wire:click="closeShipmentBulk" class="text-gray-400 hover:text-gray-600">✕</button>
+            <x-erp.modal-close wire:click="closeShipmentBulk" />
         </div>
 
         <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -14205,9 +14209,7 @@ function vehicleColumnsToggle(columns, serverKnows) {
                 <h3 class="text-base font-bold text-gray-800">{{ __('vehicle.cost_import.title') }}</h3>
                 <p class="mt-0.5 text-[11px] text-gray-500">{{ __('vehicle.cost_import.subtitle') }}</p>
             </div>
-            <button type="button" wire:click="closeCostImport" class="text-gray-400 hover:text-gray-600">
-                <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-            </button>
+            <x-erp.modal-close wire:click="closeCostImport" />
         </div>
 
         <div class="max-h-[70vh] overflow-y-auto px-5 py-4">
@@ -14289,7 +14291,15 @@ function vehicleColumnsToggle(columns, serverKnows) {
             {{-- 미리보기 --}}
             @php $matched = $costImportParsed['matched'] ?? []; $unmatched = $costImportParsed['unmatched'] ?? []; @endphp
             @if(count($matched) > 0 || count($unmatched) > 0)
-            @php $finalizedCnt = collect($matched)->where('finalized', true)->count(); @endphp
+            @php
+                $finalizedCnt = collect($matched)->where('finalized', true)->count();
+                // 💰 합계 (jin 2026-12-02 «매칭 151대 옆에 매칭된 합계») — 명세서 총액과 눈으로 맞춰 보는 용도.
+                //    매칭 합계 = 실제로 기입될 금액(정산 마감 차 제외, 칸에서 고친 값 반영). 탁송·면허·캐리·보험 공통.
+                $costAmt = fn ($r) => (int) round((float) str_replace(',', '', (string) ($r['amount'] ?? 0)));
+                $matchedSum = collect($matched)->where('finalized', false)->sum($costAmt);
+                $finalizedSum = collect($matched)->where('finalized', true)->sum($costAmt);
+                $unmatchedSum = collect($unmatched)->sum($costAmt);
+            @endphp
             @if($this->costImportAccumulates())
             <div class="mb-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] text-sky-800" data-cost-accumulate-hint>
                 {{ __('vehicle.cost_import.accumulate_hint', ['count' => collect($matched)->where('finalized', false)->filter(fn ($r) => (int) $r['current'] > 0)->count()]) }}
@@ -14298,12 +14308,15 @@ function vehicleColumnsToggle(columns, serverKnows) {
             @endif
             <hr class="my-3 border-gray-100">
             <div class="mb-2 flex flex-wrap items-center gap-3 text-xs">
-                <span class="font-semibold text-emerald-700">{{ __('vehicle.cost_import.matched', ['count' => count($matched) - $finalizedCnt]) }}</span>
+                <span class="font-semibold text-emerald-700" data-cost-matched-sum>{{ __('vehicle.cost_import.matched', ['count' => count($matched) - $finalizedCnt]) }} · {{ __('vehicle.cost_import.sum', ['amount' => number_format($matchedSum)]) }}</span>
                 @if($finalizedCnt > 0)
-                <span class="font-semibold text-gray-500">{{ __('vehicle.cost_import.finalized', ['count' => $finalizedCnt]) }}</span>
+                <span class="font-semibold text-gray-500" data-cost-finalized-sum>{{ __('vehicle.cost_import.finalized', ['count' => $finalizedCnt]) }} · {{ __('vehicle.cost_import.sum', ['amount' => number_format($finalizedSum)]) }}</span>
                 @endif
                 @if(count($unmatched) > 0)
-                <span class="font-semibold text-red-600">{{ __('vehicle.cost_import.unmatched', ['count' => count($unmatched)]) }}</span>
+                <span class="font-semibold text-red-600" data-cost-unmatched-sum>{{ __('vehicle.cost_import.unmatched', ['count' => count($unmatched)]) }} · {{ __('vehicle.cost_import.sum', ['amount' => number_format($unmatchedSum)]) }}</span>
+                @endif
+                @if($finalizedCnt > 0 || count($unmatched) > 0)
+                <span class="text-gray-500" data-cost-file-sum>{{ __('vehicle.cost_import.file_sum', ['amount' => number_format($matchedSum + $finalizedSum + $unmatchedSum)]) }}</span>
                 @endif
             </div>
 
@@ -14420,7 +14433,7 @@ function vehicleColumnsToggle(columns, serverKnows) {
     <div class="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl max-h-[90vh] overflow-y-auto" x-data="{ copied: false }">
         <div class="mb-3 flex items-center justify-between">
             <h3 class="text-base font-bold text-gray-800">✍ {{ __('signed_contract.request_btn') }} · {{ $signContractNo }}</h3>
-            <button type="button" wire:click="$set('showSignModal', false)" class="text-gray-400 hover:text-gray-600">✕</button>
+            <x-erp.modal-close wire:click="$set('showSignModal', false)" />
         </div>
         <p class="mb-2 text-sm text-gray-600">{{ __('signed_contract.modal.hint') }}</p>
         <div class="flex gap-2">

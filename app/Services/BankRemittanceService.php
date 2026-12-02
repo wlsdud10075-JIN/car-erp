@@ -287,6 +287,25 @@ class BankRemittanceService
         });
     }
 
+    /**
+     * 모아 보내기 목록의 × (jin 2026-12-02 «팩스로 보내면 안 쓸 때도 있고, 잘못 만든 것을 고칠 수 없다») — 아직 안 보낸
+     * 기록을 통째로 지운다. 이어진 차 전부에서 떼고(차마다 감사로그) 파일 2개도 지운다 = 서류탭 × 를 모든 차에 누른 것과 같다.
+     * 이미 은행으로 보낸 기록은 여기서 못 지운다(보낸 증빙 — 서류탭 × 는 종전대로).
+     */
+    public static function removeUnsent(User $user, BankRemittance $rec): void
+    {
+        $rec->loadMissing('vehicles');
+        abort_unless(self::canTouch($user, $rec), 403);
+        if ($rec->mailed_at !== null) {
+            throw new \DomainException(__('vehicle.bank.batch_remove_sent'));
+        }
+        DB::transaction(function () use ($user, $rec) {
+            foreach ($rec->vehicles as $vehicle) {
+                self::removeFromVehicle($user, $vehicle, $rec->id);   // 마지막 차에서 기록·파일이 지워진다
+            }
+        });
+    }
+
     /** 이 기록을 만질 수 있나 — 재무·관리 이상이고, 이어진 차를 전부 볼 수 있어야 한다(파일 내려받기와 같은 규칙). */
     public static function canTouch(?User $user, BankRemittance $rec): bool
     {
