@@ -1118,7 +1118,14 @@ class BoardPortalApiTest extends TestCase
         $this->assertEqualsWithDelta(2000 / 3000, (float) $d['vehicle']['unpaid_ratio'], 0.001);
         $this->assertStringNotContainsString('010', $res->getContent());
         $this->assertStringNotContainsString('SECRET', $res->getContent());
-        $this->assertStringNotContainsString('margin', $res->getContent());
+        // 마진은 클레임이 걸린 그 차 한 칸에만(2026-12-02) — 정산 행이 없으면 둘 다 null, 바이어 합계 쪽에는 키 자체가 없다
+        $this->assertSame([null, null], [$d['vehicle']['margin_rate'], $d['vehicle']['total_margin_krw']]);
+        $this->assertSame(2, substr_count($res->getContent(), 'margin'), '마진 키는 vehicle 블록의 두 개뿐');
+        $st = Settlement::create(['vehicle_id' => $theirs->id, 'salesman_id' => $theirs->salesman_id, 'settlement_type' => 'ratio', 'settlement_status' => 'pending']);
+        $v2 = $this->signedGet($url, ['salesman_email' => 'me@a.com', 'vehicle_id' => $theirs->id])->assertOk()->json('data.vehicle');
+        $this->assertSame((int) $st->fresh()->display_margin, $v2['total_margin_krw'], '그 차 정산 행의 값 그대로');
+        $this->assertEqualsWithDelta((float) $st->fresh()->margin_rate, (float) $v2['margin_rate'], 0.00001);
+        $st->forceDelete();
         $log = AuditLog::where('action', 'board_buyer_summary_read')->firstOrFail();
         $this->assertSame(['me@a.com', 'vehicle:'.$theirs->id, $b->id], [$log->old_value, $log->new_value, (int) $log->auditable_id]);
 
