@@ -599,7 +599,10 @@ new #[Layout('components.layouts.app')] class extends Component {
         $this->hCollectorId = (string) $h->collector_id;
         $this->hMethod = $h->method;
         $this->hAmount = (string) $h->amount;
-        $this->hExchangeRate = $h->exchange_rate !== null ? (string) (float) $h->exchange_rate : '';
+        // 💱 환율 칸에는 **입금 줄에 실제로 적힌 값**을 보여 준다 (2026-12-02) — 판매 탭에서 넣은 입금은 회수 줄 쪽 환율이 비어 있어
+        //    칸이 빈 채로 떴다. 고칠 수 있는지는 화면이 가른다(자동 기록 기간 = 이미 있는 「입금」 줄만).
+        $rate = $h->final_payment_id ? (\App\Models\FinalPayment::find($h->final_payment_id)?->exchange_rate ?? $h->exchange_rate) : $h->exchange_rate;
+        $this->hExchangeRate = $rate !== null ? (string) (float) $rate : '';
         $this->hNote = $h->note ?? '';
     }
 
@@ -645,6 +648,27 @@ new #[Layout('components.layouts.app')] class extends Component {
         //   안내가 «방식이 잘못됐다»는 엉뚱한 메시지로 덮인다(가드 = ReceivableRateEditTest).
         $editingHistory = $this->historyEditId ? ReceivableHistory::find($this->historyEditId) : null;
         $wouldCreateMirror = $editingHistory === null || $editingHistory->final_payment_id === null;
+
+        // 💱 지금 입금 줄에 적힌 환율(없으면 회수 줄 값) — 「환율을 바꿨나」의 기준. 판매 탭에서 넣은 입금은 회수 줄 환율이 비어 있다.
+        $linkedFp = $editingHistory?->final_payment_id ? \App\Models\FinalPayment::find($editingHistory->final_payment_id) : null;
+        $baseRate = (float) ($linkedFp?->exchange_rate ?? $editingHistory?->exchange_rate ?? 0);
+        $newRate = $this->hExchangeRate !== '' ? (float) $this->hExchangeRate : 0.0;
+        $rateChanged = abs($newRate - $baseRate) > 0.0001;
+        // ✍️ 자동 기록 기간 — 이미 있는 「입금」 줄의 환율을 사람이 고쳤을 때만 그 값을 쓴다(jin 2026-12-02). 그 밖엔 회수 줄 환율을 건드리지 않는다.
+        $rateAuto = \App\Models\Setting::paymentRateAutoActive() && $vehicle->currency !== 'KRW';
+        $manualRate = null;
+        if ($rateAuto) {
+            if ($linkedFp && $this->hMethod === 'deposit' && $rateChanged) {
+                if ($newRate <= 0) {
+                    $this->addError('hExchangeRate', __('receivable.err_rate_required'));
+
+                    return;
+                }
+                $manualRate = $newRate;
+            } else {
+                $payload['exchange_rate'] = $editingHistory?->exchange_rate;
+            }
+        }
         // 🚪 게이트 예외(jin 2026-09-12) — 미러가 신규 잔금을 만드는 경로라 B-① 과 같은 술어를 본다.
         if ($this->hMethod === 'deposit' && $wouldCreateMirror && $vehicle->ledgerLockedForNewPayments()) {
             $this->addError('hMethod', __('receivable.err_closed_no_deposit'));
@@ -692,9 +716,7 @@ new #[Layout('components.layouts.app')] class extends Component {
             && $vehicle->settlements()->where('secondary_status', 'closed')->exists()) {
             $orig = ReceivableHistory::find($this->historyEditId);
 
-            $origRate = (float) ($orig?->exchange_rate ?? 0);
-            $newRate = $this->hExchangeRate !== '' ? (float) $this->hExchangeRate : 0.0;
-            if (abs($newRate - $origRate) > 0.0001) {
+            if ($rateChanged) {
                 $this->addError('hExchangeRate', __('receivable.err_closed_no_rate_edit'));
 
                 return;
@@ -715,9 +737,16 @@ new #[Layout('components.layouts.app')] class extends Component {
 
         // 미러링(saved 훅 → FinalPayment 생성)이 가드 예외를 던지면 RH 도 함께 롤백 → 고아 RH 방지.
         try {
-            DB::transaction(function () use ($payload) {
+            ReceivableHistory::$manualDepositRate = $manualRate;
+            DB::transaction(function () use ($payload, $manualRate) {
                 if ($this->historyEditId) {
-                    ReceivableHistory::find($this->historyEditId)?->update($payload);
+                    $row = ReceivableHistory::find($this->historyEditId);
+                    $row?->fill($payload);
+                    // 환율만 고친 저장은 회수 줄에 바뀐 칸이 없을 수 있다 — 그러면 saved 훅이 안 돌아 입금 줄에 반영되지 않는다.
+                    if ($row && $manualRate !== null && ! $row->isDirty()) {
+                        $row->exchange_rate = $manualRate;
+                    }
+                    $row?->save();
                 } else {
                     ReceivableHistory::create($payload);
                 }
@@ -732,6 +761,8 @@ new #[Layout('components.layouts.app')] class extends Component {
             $this->addError('hMethod', __('receivable.save_failed'));
 
             return;
+        } finally {
+            ReceivableHistory::$manualDepositRate = null;   // 그 저장 한 번만 — 실패해도 남기지 않는다
         }
 
         session()->flash('panel_success', $this->historyEditId ? __('receivable.saved_edit') : __('receivable.saved_add'));
@@ -1825,11 +1856,12 @@ new #[Layout('components.layouts.app')] class extends Component {
                 <span class="section-title">{{ __('receivable.manager_section') }}</span>
             </div>
             <div class="mt-2 flex items-center gap-2">
-                <select wire:model="managerIdInput" class="input-base flex-1">
-                    {{-- 비우면 영업담당자가 채권담당(2026-11-14) — 다를 때만 사람을 고른다 --}}
-                    <option value="">{{ $this->selectedVehicle?->salesman ? __('receivable.manager_same_as_salesman', ['name' => $this->selectedVehicle->salesman->name]) : __('receivable.manager_unassigned') }}</option>
-                    @foreach ($this->staff as $u)<option value="{{ $u->id }}">{{ $u->name }} ({{ $u->permission }})</option>@endforeach
-                </select>
+                {{-- 사람 고르는 칸 = 공용 콤보(jin 2026-12-02 «여기도 드롭박스콤보로 안 들어가 있네»). 비우면 영업담당자가 채권담당(2026-11-14) —
+                     그 안내가 빈 칸 글자(placeholder)로 보인다. deferred = 고르기만 하고 [지정]을 눌러야 저장된다(종전과 같다). --}}
+                <x-erp.combobox class="flex-1" wire:key="rcv-manager-{{ $selectedVehicleId }}-{{ $managerIdInput }}" model="managerIdInput" deferred
+                    :options="$this->staff->map(fn ($u) => (object) ['id' => $u->id, 'name' => $u->name.' ('.$u->permission.')'])"
+                    :selected="$managerIdInput"
+                    :placeholder="$this->selectedVehicle?->salesman ? __('receivable.manager_same_as_salesman', ['name' => $this->selectedVehicle->salesman->name]) : __('receivable.manager_unassigned')" />
                 <button type="button" wire:click="assignManager" class="btn-primary px-3 py-1.5 text-sm">{{ __('receivable.assign') }}</button>
             </div>
         </div>
@@ -1851,10 +1883,8 @@ new #[Layout('components.layouts.app')] class extends Component {
                 </div>
                 <div>
                     <label class="label-base">{{ __('receivable.field.collector') }} *</label>
-                    <select wire:model="hCollectorId" class="input-base">
-                        <option value="">{{ __('receivable.field.select') }}</option>
-                        @foreach ($this->staff as $u)<option value="{{ $u->id }}">{{ $u->name }}</option>@endforeach
-                    </select>
+                    <x-erp.combobox wire:key="rcv-collector-{{ $selectedVehicleId }}-{{ $historyEditId }}-{{ $hCollectorId }}" model="hCollectorId" deferred
+                        :options="$this->staff" :selected="$hCollectorId" :placeholder="__('receivable.field.select')" data-rcv-collector />
                     @error('hCollectorId')<div class="mt-1 text-xs text-red-500">{{ $message }}</div>@enderror
                 </div>
                 <div>
@@ -1892,6 +1922,14 @@ new #[Layout('components.layouts.app')] class extends Component {
                 <div>
                     <label class="label-base">{{ __('receivable.field.rate') }}</label>
                     <input type="number" step="0.0001" wire:model="hExchangeRate" class="input-base" placeholder="0" />
+                    @error('hExchangeRate')<div class="mt-1 text-xs text-red-500">{{ $message }}</div>@enderror
+                </div>
+                @elseif($sv->currency !== 'KRW' && $historyEditId && $hMethod === 'deposit' && \App\Models\ReceivableHistory::whereKey($historyEditId)->whereNotNull('final_payment_id')->exists())
+                {{-- ✍️ 2026-12-02 jin — 자동 기록 기간에도 **이미 있는 「입금」 줄**은 환율을 고칠 수 있다(판매가 환율로 계산해야 하는 금액). 새 줄은 아래처럼 자동. --}}
+                <div data-rh-rate-manual>
+                    <label class="label-base">{{ __('receivable.field.rate') }}</label>
+                    <input type="number" step="0.0001" wire:model="hExchangeRate" class="input-base" placeholder="0" />
+                    <p class="mt-1 text-[11px] text-gray-500">{{ __('receivable.rate_manual_hint') }}</p>
                     @error('hExchangeRate')<div class="mt-1 text-xs text-red-500">{{ $message }}</div>@enderror
                 </div>
                 @elseif($sv->currency !== 'KRW')

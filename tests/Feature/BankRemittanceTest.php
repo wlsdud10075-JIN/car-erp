@@ -604,6 +604,7 @@ class BankRemittanceTest extends TestCase
         $c = Volt::test('erp.vehicles.bank-remittance')->call('openBatch');
         $this->assertStringContainsString('data-bank-batch-remove', $c->html());
         $c->set('batchPick', [$keep->id, $gone->id])->call('removeBatchItem', $gone->id);
+        $c->assertDispatched('bank-remittance-done');   // 부모 화면이 [은행 서류 보내기] 숫자를 다시 그리게
 
         $this->assertNull(BankRemittance::find($gone->id));
         $this->assertFalse($disk->exists('bank-remittances/t/two.tif'));

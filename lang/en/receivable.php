@@ -151,6 +151,8 @@ return [
     'err_closed_no_deposit' => "This vehicle's secondary settlement is closed and nothing is outstanding, so the 'Deposit' method can't be used (it stays available while a receivable remains after close). Choose cash, offset, other, or write-off.",
     'err_closed_no_amount_edit' => 'The secondary settlement is closed; the deposit amount cannot be changed retroactively. Use the vehicle ledger unlock (management approval).',
     'err_closed_no_date_edit' => 'The secondary settlement is closed; the collection date cannot be changed retroactively. Use the vehicle ledger unlock (management approval).',
+    'err_rate_required' => 'Enter an exchange rate greater than 0.',
+    'rate_manual_hint' => 'This rate was recorded automatically. Change it only when this deposit must be calculated at another rate (e.g. the sale rate) — the KRW amount of this deposit is recalculated.',
     'err_closed_no_rate_edit' => 'The exchange rate cannot be edited for a vehicle whose secondary settlement is closed (prevents retroactive FX-difference changes).',
 
     // Overpayment → savings credit conversion
