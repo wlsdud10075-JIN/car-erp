@@ -74,6 +74,15 @@ class ReceivableHistory extends Model
      */
     public static bool $skipSavingsSync = false;
 
+    /**
+     * ✍️ 채권관리 「수정」에서 사람이 정한 입금 환율 (jin 2026-12-02 «채권관리에서는 입금된 금액의 환율을 수정할 수 있도록 —
+     *    환차 정산은 안 해도 회사 매출을 정확히 적으려면 판매가에 넣은 환율로 계산해야 하는 금액이 이따금 있다»).
+     *   자동 기록 기간에도 **이미 있는 「입금」 줄의 수정**에서만, 그 저장 한 번만 쓴다 — 화면이 값을 넣고 finally 로 비운다.
+     *   확정된 입금 줄에도 적용된다(구: 자동 기록 기간엔 확정 줄 환율을 못 바꿨다). 출처 두 칸은 비운다 = 「사람이 적은 값」 표식.
+     *   🚫 새 줄·다른 화면에서 켜지 않는다(새 줄은 서버가 전날 마감을 적는다). 2차 마감 차는 화면 가드가 먼저 막는다.
+     */
+    public static ?float $manualDepositRate = null;
+
     /** 판매탭 「클레임 사용」이 만든 상계 줄인가 (jin 2026-11-20) — 채권관리에서는 못 고친다(App\Services\ClaimUsage 만). */
     public function isClaimUse(): bool
     {
@@ -228,10 +237,12 @@ class ReceivableHistory extends Model
             if (Setting::paymentRateAutoActive() && $cur && $cur !== 'KRW') {
                 $linked = $this->final_payment_id ? FinalPayment::find($this->final_payment_id) : null;
                 $date = substr((string) $this->collected_at, 0, 10);
-                $autoRate = (! $linked || ($linked->confirmed_at === null
+                $autoRate = ($linked && self::$manualDepositRate !== null)
+                    ? ['exchange_rate' => self::$manualDepositRate, 'rate_source_date' => null, 'rate_kind' => null]   // ✍️ 사람이 정한 값
+                    : ((! $linked || ($linked->confirmed_at === null
                         && ($linked->payment_date?->toDateString() !== $date || $linked->exchange_rate === null)))
                     ? FinalPayment::autoRateFieldsOrBlank($cur, $date)
-                    : [];   // 확정 잔금 — 환율을 안 건드린다
+                    : []);   // 확정 잔금 — 환율을 안 건드린다
                 // 환율은 그대로 두는 줄도 금액이 바뀌면 원화 환산은 다시 맞춘다 (2026-12-02 — raw update 라 훅이 안 돌아
                 //   자동 기록 기간에 금액만 고치면 amount_krw 가 옛 금액으로 남았다. 정산 계산엔 안 쓰이는 보관값).
                 if ($autoRate === [] && $linked && $linked->exchange_rate !== null) {
@@ -260,12 +271,16 @@ class ReceivableHistory extends Model
                 if (! $this->wasRecentlyCreated) {
                     PaymentAudit::updatingRow(FinalPayment::with('vehicle')->find($this->final_payment_id), $payload);
                 }
+                $amountBefore = (float) (FinalPayment::whereKey($this->final_payment_id)->value('amount') ?? 0);
                 FinalPayment::where('id', $this->final_payment_id)->update($payload);
                 // query builder update — 모델 이벤트 미발생. 캐시는 saved 핸들러에서 별도 refresh.
                 // 🚨 바이어 현금 원장(2026-09-04) — 모델 훅이 안 뜨므로 배분을 직접 다시 맞춘다.
                 //   안 부르면 확정분의 금액만 바뀌고 현금은 그대로라 둘이 조용히 어긋난다.
+                // 🧭 **금액이 바뀐 때만** 다시 맞춘다 (jin 2026-12-02 «수정인데 왜 현금이 부족하다고 뜨지?») — 환율·날짜·비고만 고친
+                //    저장은 현금을 더 쓰지 않는다. 구: 매번 「현금이 충분한가」를 검사해, 현금 기재 없이 확정된 입금 줄은
+                //    환율만 고쳐도 「필요 5,000 / 남은 현금 0」으로 막혔다.
                 $fp = FinalPayment::find($this->final_payment_id);
-                if ($fp) {
+                if ($fp && abs((float) $fp->amount - $amountBefore) > 0.005) {
                     app(BuyerCashService::class)->resyncAfterRawUpdate($fp);
                 }
             } else {

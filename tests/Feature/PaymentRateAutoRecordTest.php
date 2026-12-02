@@ -243,6 +243,46 @@ class PaymentRateAutoRecordTest extends TestCase
         $this->assertEqualsWithDelta(926_800.0, (float) $fp->amount_krw, 0.01, '700 × 1324');
     }
 
+    /** ✍️ 자동 기록 기간에도 채권관리 「수정」에서 이미 있는 「입금」 줄의 환율은 사람이 고칠 수 있다 (jin 2026-12-02). 확정 줄도. */
+    public function test_receivables_edit_lets_a_person_change_the_rate_of_an_existing_deposit(): void
+    {
+        $this->settings('2026-12-01');
+        $admin = $this->admin();
+        $this->actingAs($admin);
+        $v = $this->vehicle();
+        // 판매 탭에서 넣은 것처럼 — 입금 줄이 먼저 생기고(자동 환율 · 즉시 확정) 회수 줄이 거울로 따라온다(회수 줄 환율은 빈칸)
+        $fp = FinalPayment::create(['vehicle_id' => $v->id, 'type' => 'balance', 'amount' => 2000, 'payment_date' => '2026-12-02', 'confirmed_at' => now(), 'confirmed_by_user_id' => $admin->id]
+            + FinalPayment::autoRateFields('USD', '2026-12-02'));
+        $rh = ReceivableHistory::where('final_payment_id', $fp->id)->sole();
+        $this->assertEqualsWithDelta(1324.0, (float) $fp->fresh()->exchange_rate, 0.001);
+
+        $c = Volt::test('erp.receivables.index')->call('openPanel', $v->id)->call('editHistory', $rh->id);
+        $c->assertSet('hExchangeRate', '1324');   // 입금 줄에 적힌 값이 칸에 뜬다
+        $this->assertStringContainsString('data-rh-rate-manual', $c->html());
+
+        // 비고만 고치면 환율 · 출처는 그대로
+        $c->set('hCollectorId', (string) $admin->id)->set('hNote', '메모만')->call('saveHistory')->assertHasNoErrors();
+        $this->assertSame('2026-12-01', $fp->fresh()->rate_source_date->toDateString());
+        $this->assertEqualsWithDelta(1324.0, (float) $fp->fresh()->exchange_rate, 0.001);
+
+        // 환율을 판매환율(1300)로 고친다 — 다른 칸은 안 바꾼다
+        Volt::test('erp.receivables.index')->call('openPanel', $v->id)->call('editHistory', $rh->id)
+            ->set('hCollectorId', (string) $admin->id)->set('hExchangeRate', '1300')->call('saveHistory')->assertHasNoErrors();
+
+        $fp->refresh();
+        $this->assertEqualsWithDelta(1300.0, (float) $fp->exchange_rate, 0.001);
+        $this->assertNull($fp->rate_source_date, '출처가 비면 사람이 적은 값');
+        $this->assertNull($fp->rate_kind);
+        $this->assertEqualsWithDelta(2_600_000.0, (float) $fp->amount_krw, 0.01);
+        $this->assertNotNull($fp->confirmed_at, '확정은 그대로');
+        $this->assertEqualsWithDelta(1300.0, (float) $rh->fresh()->exchange_rate, 0.001);
+        $this->assertNull(ReceivableHistory::$manualDepositRate, '그 저장 한 번만');
+
+        // 새 줄은 종전대로 자동 — 고치는 칸이 없다
+        $new = Volt::test('erp.receivables.index')->call('openPanel', $v->id);
+        $this->assertStringNotContainsString('data-rh-rate-manual', $new->html());
+    }
+
     public function test_company_profit_gets_the_fx_of_settlements_that_excluded_it(): void
     {
         DB::statement('PRAGMA foreign_keys = OFF');

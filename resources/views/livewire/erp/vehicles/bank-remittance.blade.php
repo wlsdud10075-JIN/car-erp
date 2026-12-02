@@ -117,6 +117,7 @@ new class extends Component {
             return;
         }
         $rec = BankRemittance::with('vehicles')->findOrFail($id);
+        $vehicleIds = $rec->vehicles->pluck('id')->all();
         try {
             BankRemittanceService::removeUnsent($user, $rec);
         } catch (\DomainException $e) {
@@ -132,6 +133,9 @@ new class extends Component {
         if ($this->replaceId === $id) {
             $this->reset(['replaceId', 'replaceFile']);
         }
+        // 목록 위 [은행 서류 보내기] 숫자는 부모 화면이 그린다 — 알려야 바로 줄어든다(2026-12-02 씬 점검에서 발견:
+        //   지운 뒤에도 새로 고치기 전까지 숫자가 그대로였다). 보내기·만들기와 같은 신호를 쓴다.
+        $this->dispatch('bank-remittance-done', ids: $vehicleIds);
         $this->dispatch('notify', message: __('vehicle.bank.removed'), type: 'success');
     }
 

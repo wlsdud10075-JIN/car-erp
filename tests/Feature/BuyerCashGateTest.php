@@ -385,6 +385,33 @@ class BuyerCashGateTest extends TestCase
         );
     }
 
+    /**
+     * 🧭 금액이 안 바뀐 수정(환율 · 날짜 · 비고)은 현금을 다시 검사하지 않는다 (jin 2026-12-02 «수정인데 왜 현금이 부족하다고 뜨지?»).
+     *    현금 기재 없이 확정된 입금 줄(원장을 켜기 전 것 · 적재분)은 환율만 고쳐도 「필요 5,000 / 남은 현금 0」으로 막혔다.
+     */
+    public function test_editing_without_changing_the_amount_does_not_recheck_the_cash(): void
+    {
+        $this->enable();
+        $buyer = $this->buyer();
+        $vehicle = $this->vehicle($buyer);   // 현금 기재 없음 = 남은 현금 0
+        $finance = $this->finance();
+        $this->actingAs($finance);
+
+        // 원장 밖에서 확정된 입금 줄(게이트를 잠깐 꺼서 만든다 — 켜기 전에 있던 줄과 같은 모양)
+        FinalPayment::$skipCashGate = true;
+        try {
+            $fp = FinalPayment::create(['vehicle_id' => $vehicle->id, 'type' => 'balance', 'amount' => 5000, 'payment_date' => '2026-09-04', 'exchange_rate' => 1400, 'confirmed_at' => now(), 'confirmed_by_user_id' => $finance->id]);
+        } finally {
+            FinalPayment::$skipCashGate = false;
+        }
+        $rh = ReceivableHistory::where('final_payment_id', $fp->id)->sole();
+
+        $rh->update(['exchange_rate' => 1450, 'note' => '환율 정정']);   // 금액은 그대로 — 막히지 않는다
+
+        $this->assertEqualsWithDelta(1450.0, (float) $fp->fresh()->exchange_rate, 0.001);
+        $this->assertSame(0, BuyerCashAllocation::where('final_payment_id', $fp->id)->count(), '현금 배분은 건드리지 않는다');
+    }
+
     /** 그 경로로도 현금보다 많이는 못 쓴다. */
     public function test_editing_a_confirmed_receivable_beyond_cash_is_blocked(): void
     {
