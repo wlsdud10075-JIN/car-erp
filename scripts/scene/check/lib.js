@@ -24,7 +24,7 @@ const CHROME = process.env.SCENE_CHROME || 'C:/Program Files/Google/Chrome/Appli
 const PASSWORD = 'password';
 
 // grep 으로 모은 「누르면 밖으로 나가는」 메서드 (resources/views 전체, 2026-11-16)
-const FORBIDDEN_METHODS = [
+const FORBIDDEN_METHODS = ['sendBatchMail', 'sendBankMail', 'createBankRecord', 
   'lookupNiceApi',            // NICE 조회
   'openWonbuLookup',          // 원부조회
   'sendTestAlimtalk',         // 기능설정 알림톡 테스트 발송

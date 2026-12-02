@@ -2,29 +2,34 @@
 
 namespace Database\Seeders;
 
+use App\Models\AuditLog;
+use App\Models\BankRemittance;
+use App\Models\BoardRequest;
+use App\Models\Buyer;
 use App\Models\BuyerCashAllocation;
 use App\Models\BuyerCashFee;
 use App\Models\BuyerCashReceipt;
-use App\Models\Buyer;
 use App\Models\CashAccount;
-use App\Models\FinalPayment;
-use App\Models\ReceivableHistory;
 use App\Models\Consignee;
-use App\Models\SavingsStatus;
-use App\Models\Settlement;
-use App\Models\SignedContract;
-use App\Models\BoardRequest;
+use App\Models\FinalPayment;
 use App\Models\KakaoItem;
 use App\Models\KakaoMessage;
 use App\Models\KakaoRoom;
+use App\Models\ReceivableHistory;
+use App\Models\SavingsStatus;
+use App\Models\Setting;
+use App\Models\Settlement;
+use App\Models\SignedContract;
 use App\Models\TaskAlarm;
 use App\Models\User;
-use App\Models\VehicleClaim;
 use App\Models\Vehicle;
+use App\Models\VehicleClaim;
 use App\Models\VehicleShipment;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * 씬 점검(화면 회귀) — 예시 데이터 「씬 시작 전 상태」로 되돌리기. 로컬 전용 · dev 전용(master 제외).
@@ -46,6 +51,16 @@ class GuideSceneFixtureSeeder extends Seeder
 {
     private const PLATES = ['00가1113', '00가1131', '00가1141'];
 
+    /** settlement-gate-candidates 씬(2026-12-02) — 예시 차와 사유 표식. scripts/scene/check/settlement-gate-candidates.js 와 같은 값 */
+    private const GATE_CAND_PLATE = '00가1604';
+
+    private const GATE_CAND_REASON = '씬 점검 예외 — 운임 도착 후 정산 예정 (되돌림 대상)';
+
+    /** bank-documents 씬(2026-12-02) — 점검용 가짜 기록의 표식. scripts/scene/check/bank-fixture.php 와 같은 값 */
+    private const BANK_SCENE_NAMES = ['JOHN SAMPLE', 'MARY SAMPLE'];
+
+    private const BANK_SCENE_DIR = 'bank-remittances/scene-check';
+
     // ── 4단계(board 연동·카톡) ──
     private const SALES_EMAIL = 'sales@car-erp.test';   // board 쪽 영업 신원(로컬 데모)
 
@@ -62,7 +77,6 @@ class GuideSceneFixtureSeeder extends Seeder
     private const KAKAO_ROOM = '[데모] 한빛모터스 × 수출팀';
 
     private const KAKAO_VIEWER = 'guide.manager@car-erp.test';
-
 
     // ── 3단계(씬 점검 ERP 단독 나머지) ── 기존 PLATES 는 넓히지 않는다 — 3단계 차가 없는 PC 에서 1단계까지 멈추지 않게. 3단계 차는 따로 찾고 없으면 그 메서드만 건너뛴다.
     private const P3_PLATES = ['00가1121', '00가1122', '00가1151', '00가1152', '00가1161'];
@@ -116,18 +130,18 @@ class GuideSceneFixtureSeeder extends Seeder
     /** 지정이 저장돼 있을 때만 씬 계정을 더한다 — 미저장(종전 그대로)이면 손대지 않고, 이미 고른 사람은 빼지 않는다. */
     private function ensureSettlementViewers(): string
     {
-        $ids = \App\Models\Setting::settlementViewerIds();
+        $ids = Setting::settlementViewerIds();
         if ($ids === null) {
             return '정산 처리 볼 사람: 미저장 — 그대로';
         }
-        $add = \App\Models\User::whereIn('email', self::SETTLEMENT_SCENE_EMAILS)->get()
+        $add = User::whereIn('email', self::SETTLEMENT_SCENE_EMAILS)->get()
             ->filter(fn ($u) => $u->canAccessSettlement())->pluck('id')->all();
         $merged = array_values(array_unique(array_merge($ids, $add)));
         if (count($merged) === count($ids)) {
             return '정산 처리 볼 사람: 씬 계정 이미 포함';
         }
-        \App\Models\Setting::query()->updateOrCreate(['key' => 'settlement_viewers'], ['value' => json_encode($merged), 'type' => 'string']);
-        \App\Models\Setting::flushRiskParamMemo();
+        Setting::query()->updateOrCreate(['key' => 'settlement_viewers'], ['value' => json_encode($merged), 'type' => 'string']);
+        Setting::flushRiskParamMemo();
 
         return '정산 처리 볼 사람: 씬 계정 '.(count($merged) - count($ids)).'명 더함';
     }
@@ -160,11 +174,13 @@ class GuideSceneFixtureSeeder extends Seeder
         $out = [];
         // ── 2단계 한 바퀴: 전용 차를 통째로 지운다 — vehicle-register 가 매번 새로 등록한다 ──
         $out[] = $this->resetLoop();
+        $out[] = $this->restoreGateCandidates();   // 예시 차 없이도 돈다(건너뜀)
+        $out[] = $this->restoreBankDocuments();    // 도중에 죽은 실행의 뒷정리 — 씬은 끝에서 스스로 되돌린다
         // ── 「정산 처리」 볼 사람 지정(11-28) — 로컬에 지정이 저장돼 있으면 씬 계정이 화면에서 막힌다(11-30 재실행에서 4장 실패) ──
         $out[] = $this->ensureSettlementViewers();
         // ── 명세서 기입 중복 차단(11-26) — 지난 점검이 올린 것과 같은 명세서라 「이미 올린 파일」로 막힌다(11-30 두 번째 실행에서 secondary-settlement 실패) → 로컬 지문 목록을 비운다 ──
-        $cleared = \App\Models\Setting::query()->where('key', 'like', 'cost_import_fingerprints_%')->delete();
-        \App\Models\Setting::flushRiskParamMemo();
+        $cleared = Setting::query()->where('key', 'like', 'cost_import_fingerprints_%')->delete();
+        Setting::flushRiskParamMemo();
         $out[] = "명세서 기입 지문 목록 {$cleared}건 비움";
         // ── board 점검(board 러너가 이어서 돈다): 계정 준비 + 지난번 board 점검이 ERP 에 만든 행 되돌리기 ──
         $out[] = $this->ensureBoardCheckAccount();
@@ -173,16 +189,24 @@ class GuideSceneFixtureSeeder extends Seeder
         $p3 = Vehicle::whereIn('vehicle_number', self::P3_PLATES)->get()->keyBy('vehicle_number');
         $all = collect($vehicles->all() + $p3->all());   // 🚫 Eloquent merge() 는 차량번호 키를 버리고 id 로 다시 묶는다 — 배열 합으로 키 보존   // 1단계 3대(00가1113·1131·1141) + 3단계 5대
         $has = fn (string ...$pl) => $this->hasPlates($all, $pl);
-        $out[] =$this->restoreReceivables($all['00가1131'], $buyer);
-        if ($has('00가1151', '00가1152')) $out[] = $this->restorePurchaseCancel($all['00가1151'], $all['00가1152']);
+        $out[] = $this->restoreReceivables($all['00가1131'], $buyer);
+        if ($has('00가1151', '00가1152')) {
+            $out[] = $this->restorePurchaseCancel($all['00가1151'], $all['00가1152']);
+        }
         $out[] = $this->restoreSavings($all['00가1131'], $all['00가1141'], $buyer);
         $out[] = $this->deleteSceneReceipts($buyer);                 // 위 셋의 현금 기재(있을 때만)
         $out[] = $this->restoreGateOverride($all['00가1141'], $buyer);
         $docsDriver = config('filesystems.disks.'.config('filesystems.vehicle_docs_disk').'.driver');
-        if ($docsDriver !== 's3') $out[] = $this->restoreDeregistration($all['00가1131']);
+        if ($docsDriver !== 's3') {
+            $out[] = $this->restoreDeregistration($all['00가1131']);
+        }
         $out[] = $this->restoreEsign($all, $buyer);
-        if ($has('00가1161')) $out[] = $this->restoreUndecidedAndInventory($all['00가1161'], $buyer);
-        if ($has('00가1121', '00가1122')) $out[] = $this->restoreSecondaryAndReadjust($all['00가1121'], $all['00가1122']);
+        if ($has('00가1161')) {
+            $out[] = $this->restoreUndecidedAndInventory($all['00가1161'], $buyer);
+        }
+        if ($has('00가1121', '00가1122')) {
+            $out[] = $this->restoreSecondaryAndReadjust($all['00가1121'], $all['00가1122']);
+        }
 
         // ── bank-balance: 예시 계좌 2개 (잔액 행은 FK cascade 로 같이 지워진다). cash_snapshots 는 안 건드린다. ──
         $accounts = CashAccount::where('bank', self::CASH_BANK)->whereIn('account_no', self::CASH_ACCOUNT_NOS)->get();
@@ -260,7 +284,9 @@ class GuideSceneFixtureSeeder extends Seeder
                 $out[] = "⚠ {$label}: 되돌리기 실패 — ".mb_substr($e->getMessage(), 0, 160);
             }
         }
-        foreach (Vehicle::whereIn('vehicle_number', self::BOARD_PLATES)->pluck('id') as $id) { Cache::forget('vehicle-edit-lock:'.$id); }
+        foreach (Vehicle::whereIn('vehicle_number', self::BOARD_PLATES)->pluck('id') as $id) {
+            Cache::forget('vehicle-edit-lock:'.$id);
+        }
 
         // ── 편집 잠금 — 촬영·점검이 계정을 바꿔 같은 차를 연다 ──
         foreach ($vehicles as $v) {
@@ -304,7 +330,7 @@ class GuideSceneFixtureSeeder extends Seeder
                 ->orWhereIn('consignee_id', $consigneeIds ?: [0])->orWhereIn('bl_consignee_id', $consigneeIds ?: [0])->orWhereIn('export_consignee_id', $consigneeIds ?: [0]))
             ->count();
         if ($foreignVehicle > 0) {
-            throw new \RuntimeException("한 바퀴: 바이어 「".self::LOOP_BUYER."」/컨사이니를 다른 차 {$foreignVehicle}대가 쓴다 — 손으로 확인할 것.");
+            throw new \RuntimeException('한 바퀴: 바이어 「'.self::LOOP_BUYER."」/컨사이니를 다른 차 {$foreignVehicle}대가 쓴다 — 손으로 확인할 것.");
         }
 
         $settlementIds = DB::table('settlements')->whereIn('vehicle_id', $vehicleIds ?: [0])->pluck('id')->all();
@@ -313,11 +339,11 @@ class GuideSceneFixtureSeeder extends Seeder
         if ($batchIds !== []) {
             $foreign = DB::table('settlements')->whereIn('payout_batch_id', $batchIds)->whereNotIn('id', $settlementIds)->count();
             if ($foreign > 0) {
-                throw new \RuntimeException("한 바퀴: 월정산 배치 #".implode(',#', $batchIds)." 에 다른 차 정산 {$foreign}건이 들어 있다 — 지우지 않는다.");
+                throw new \RuntimeException('한 바퀴: 월정산 배치 #'.implode(',#', $batchIds)." 에 다른 차 정산 {$foreign}건이 들어 있다 — 지우지 않는다.");
             }
             $holds = DB::table('payout_holds')->where(fn ($q) => $q->whereIn('payout_batch_id', $batchIds)->orWhereIn('released_batch_id', $batchIds))->count();
             if ($holds > 0) {
-                throw new \RuntimeException("한 바퀴: 월정산 배치 #".implode(',#', $batchIds)." 를 지급보류·추가 {$holds}건이 가리킨다 — 지우지 않는다.");
+                throw new \RuntimeException('한 바퀴: 월정산 배치 #'.implode(',#', $batchIds)." 를 지급보류·추가 {$holds}건이 가리킨다 — 지우지 않는다.");
             }
         }
 
@@ -326,7 +352,7 @@ class GuideSceneFixtureSeeder extends Seeder
         $files = 0;
         if (config("filesystems.disks.{$disk}.driver") === 'local') {
             foreach ($vehicleIds as $id) {
-                \Illuminate\Support\Facades\Storage::disk($disk)->deleteDirectory("vehicles/{$id}");
+                Storage::disk($disk)->deleteDirectory("vehicles/{$id}");
                 $files++;
             }
         }
@@ -337,7 +363,7 @@ class GuideSceneFixtureSeeder extends Seeder
                 DB::table('settlement_payout_batches')->whereIn('id', $batchIds)->delete();             // steps·approvals·adjustments·changes cascade
             }
             if ($settlementIds !== []) {
-                DB::table('approval_requests')->where('target_type', \App\Models\Settlement::class)->whereIn('target_id', $settlementIds)->delete();
+                DB::table('approval_requests')->where('target_type', Settlement::class)->whereIn('target_id', $settlementIds)->delete();
             }
             if ($vehicleIds !== []) {
                 DB::table('vehicles')->whereIn('id', $vehicleIds)->delete();   // FK cascade(정산·지급·잔금·배분·채권·로그·사진·발송…)
@@ -382,7 +408,7 @@ class GuideSceneFixtureSeeder extends Seeder
         $userId = DB::table('users')->where('email', self::BOARD_CHECK_EMAIL)->value('id');
         if (! $userId) {
             $userId = DB::table('users')->insertGetId([
-                'name' => self::BOARD_CHECK_NAME, 'email' => self::BOARD_CHECK_EMAIL, 'password' => \Illuminate\Support\Facades\Hash::make('password'),
+                'name' => self::BOARD_CHECK_NAME, 'email' => self::BOARD_CHECK_EMAIL, 'password' => Hash::make('password'),
                 'permission' => 'user', 'role' => '영업', 'email_verified_at' => now(), 'created_at' => now(), 'updated_at' => now(),
             ]);
             $made[] = '사용자';
@@ -431,7 +457,7 @@ class GuideSceneFixtureSeeder extends Seeder
             $claims = DB::table('vehicle_claims')->where(fn ($q) => $q->whereIn('vehicle_id', $vehicleIds ?: [0])
                 ->orWhere('vehicle_number', 'like', self::BOARD_CHECK_PLATE_LIKE)->orWhereIn('buyer_id', $buyerIds ?: [0]))->delete();
             if ($vehicleIds !== []) {
-                DB::table('approval_requests')->where('target_type', \App\Models\Settlement::class)
+                DB::table('approval_requests')->where('target_type', Settlement::class)
                     ->whereIn('target_id', DB::table('settlements')->whereIn('vehicle_id', $vehicleIds)->pluck('id'))->delete();
                 DB::table('vehicles')->whereIn('id', $vehicleIds)->delete();   // FK cascade
             }
@@ -444,7 +470,6 @@ class GuideSceneFixtureSeeder extends Seeder
 
         return 'board 점검: 차 '.count($vehicleIds).' · 요청 '.$n['req'].' · 선적요청 '.$n['ship'].' · 클레임 '.$n['claims'].' 삭제';
     }
-
 
     /** 3단계 예시 차가 다 있나 — 없으면 경고하고 그 씬 되돌리기만 건너뛴다(1단계는 계속). */
     private function hasPlates($all, array $plates): bool
@@ -871,5 +896,56 @@ class GuideSceneFixtureSeeder extends Seeder
         KakaoItem::create(['message_id' => $made['d']->id, 'user_id' => $me->id, 'state' => 'snoozed', 'snooze_until' => $now->copy()->subHour(), 'snooze_reason' => '재무와 상의 후']);
 
         return '카톡: 데모 방 다시 만듦(메시지 '.count($made).') · 담당 분야 지움';
+    }
+
+    /**
+     * settlement-gate-candidates: 씬이 「예외로 정산 생성」으로 만든 정산만 지운다 → 그 차가 다시 「예외 대상」 후보가 된다.
+     * 찾는 조건 = 차번호 + 사유 표식 + pending + 배치 미편입. 예시 차가 없으면 만들지 않는다(씬이 사전 단계에서 멈춘다).
+     */
+    private function restoreGateCandidates(): string
+    {
+        $v = Vehicle::where('vehicle_number', self::GATE_CAND_PLATE)->first();
+        if (! $v) {
+            return 'settlement-gate-candidates: 예시 차 '.self::GATE_CAND_PLATE.' 없음 — 건너뜀';
+        }
+        $rows = Settlement::withTrashed()
+            ->where('vehicle_id', $v->id)
+            ->where('gate_override_reason', self::GATE_CAND_REASON)
+            ->where('settlement_status', 'pending')
+            ->whereNull('payout_batch_id')
+            ->get();
+        DB::transaction(function () use ($rows) {
+            foreach ($rows as $s) {
+                AuditLog::where('auditable_type', Settlement::class)->where('auditable_id', $s->id)->delete();
+                $s->forceDelete();   // SoftDeletes — delete 면 행이 쌓인다
+            }
+        });
+
+        return 'settlement-gate-candidates: 씬 정산 '.$rows->count().'건 삭제';
+    }
+
+    /**
+     * bank-documents — 점검이 만든 가짜 은행 기록만 지운다(차 연결 · 행 · 더미 파일).
+     * 🔐 로컬에는 실제 이름이 든 은행 기록이 있다 — 표식 **둘 다**(이름 ∈ BANK_SCENE_NAMES · 전신문 경로가 전용 폴더) 맞는 행만 건드린다.
+     * 감사로그(bank_remittance_removed)는 남긴다(다른 씬과 같다).
+     */
+    private function restoreBankDocuments(): string
+    {
+        $disk = Storage::disk(config('filesystems.vehicle_docs_disk'));
+        $rows = BankRemittance::whereIn('remitter_name', self::BANK_SCENE_NAMES)
+            ->where('remittance_path', 'like', self::BANK_SCENE_DIR.'/%')->get();
+        foreach ($rows as $rec) {
+            DB::transaction(function () use ($rec) {
+                $rec->vehicles()->detach();
+                $rec->delete();
+            });
+            foreach ([$rec->remittance_path, $rec->invoice_path] as $path) {
+                if (is_string($path) && str_starts_with($path, self::BANK_SCENE_DIR.'/')) {
+                    $disk->delete($path);
+                }
+            }
+        }
+
+        return "bank-documents: 점검용 은행 기록 {$rows->count()}건 삭제";
     }
 }

@@ -15,11 +15,13 @@ const L = require('./lib');
 const SCENES = [
   'quoted-texts',
   'audit-log',   // 읽기만 — 순서 무관. 영어로 남은 이름 찾기(2026-11-22)
+  'settlement-gate-candidates',   // 정산 처리 「예외 대상」 창(2026-12-02) — 예시 차 00가1604 만 쓰고 끝에서 스스로 되돌린다. 순서 무관
   'leaver-domestic-payout', 'deregistration-notice', 'sales-contract-esign', 'unpaid-gate-override',
   'vehicle-register', 'purchase-payment', 'sale-register', 'sale-payment', 'export-tab', 'monthly-payout', 'bl-issue',
   // savings·receivables 는 bulk-shipping-dates 앞 — 그 씬이 00가1131 에 수출 칸을 넣으면 입금률 60% 게이트로 판매 탭 저장이 막힌다(11-16 전체 실행).
   'savings', 'receivables',
-  'bank-balance', 'documents', 'bulk-shipping-dates', 'shipment-fee',
+  // bank-documents(2026-12-02)는 purchase-cancel 앞 — 그 씬이 같은 두 차(00가1151·1152)를 매입취소·거래완료로 바꾼다.
+  'bank-balance', 'documents', 'bank-documents', 'bulk-shipping-dates', 'shipment-fee',
   'buyer-undecided', 'inventory-location',
   'purchase-cancel', 'secondary-settlement', 'ledger-readjust',
   'buyer-account',
