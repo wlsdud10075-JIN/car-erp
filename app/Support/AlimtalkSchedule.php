@@ -2,6 +2,7 @@
 
 namespace App\Support;
 
+use App\Models\Setting;
 use Carbon\Carbon;
 
 /**
@@ -33,6 +34,76 @@ class AlimtalkSchedule
     public const CAPITAL_WEEKLY = '09:00';          // 대표 — 자금 보고
 
     public const CATCHUP_MINUTES = 10;
+
+    /**
+     * 🗓️ **발송 주기를 회사별로 고를 수 있는 알림** (jin 2026-12-02 «대표에게 가는 채권관리 현황은 2주에 한 번으로»).
+     *   매일(평일) 도는 예약은 그대로 두고, 커맨드가 「오늘이 보내는 날인가」를 여기에 묻는다 — 회사마다 다르게 둘 수 있다.
+     *   설정 = 알림톡 안내 화면(시스템관리자)의 그 알림 칸. 키: `alimtalk_interval_{code}_{set}`(daily·biweekly) ·
+     *   `alimtalk_interval_anchor_{code}_{set}`(첫 발송일 Y-m-d — 그날부터 14일마다). 후속본(v2)은 구 코드 키를 같이 쓴다.
+     *   미설정·기준일 없음 = 매일(종전 그대로 — 배포만으로는 아무것도 안 바뀐다).
+     */
+    public const INTERVAL_CODES = ['erp_receivable_status'];
+
+    public const INTERVALS = ['daily', 'biweekly'];
+
+    public static function supportsInterval(string $code): bool
+    {
+        return in_array(AlimtalkTemplates::baseCode($code), self::INTERVAL_CODES, true);
+    }
+
+    public static function interval(string $code): string
+    {
+        if (! self::supportsInterval($code)) {
+            return 'daily';
+        }
+        $v = (string) Setting::get('alimtalk_interval_'.AlimtalkTemplates::baseCode($code).'_'.Setting::companyTemplateSet(), 'daily');
+
+        return in_array($v, self::INTERVALS, true) ? $v : 'daily';
+    }
+
+    /** 2주 주기의 첫 발송일 — 비었거나 날짜가 아니면 null(그러면 매일로 본다). */
+    public static function intervalAnchor(string $code): ?Carbon
+    {
+        $raw = trim((string) Setting::get('alimtalk_interval_anchor_'.AlimtalkTemplates::baseCode($code).'_'.Setting::companyTemplateSet(), ''));
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw)) {
+            return null;
+        }
+
+        return Carbon::createFromFormat('Y-m-d', $raw)->startOfDay();
+    }
+
+    /** 오늘(또는 그날)이 보내는 날인가 — 매일이면 항상 참, 2주 주기면 기준일과 그 뒤 14일마다. */
+    public static function dueOn(string $code, ?Carbon $day = null): bool
+    {
+        if (self::interval($code) !== 'biweekly') {
+            return true;
+        }
+        $anchor = self::intervalAnchor($code);
+        if ($anchor === null) {
+            return true;   // 기준일이 없으면 종전대로 매일 — 「아무도 안 받는」 상태를 만들지 않는다
+        }
+        $day = ($day ?? now())->copy()->startOfDay();
+        if ($day->lt($anchor)) {
+            return false;
+        }
+
+        return ((int) $anchor->diffInDays($day)) % 14 === 0;
+    }
+
+    /** 다음 보내는 날(오늘 포함) — 안내 화면 표시용. 매일이면 null. */
+    public static function nextDue(string $code, ?Carbon $from = null): ?Carbon
+    {
+        if (self::interval($code) !== 'biweekly' || ($anchor = self::intervalAnchor($code)) === null) {
+            return null;
+        }
+        $day = ($from ?? now())->copy()->startOfDay();
+        if ($day->lte($anchor)) {
+            return $anchor;
+        }
+        $passed = (int) $anchor->diffInDays($day);
+
+        return $anchor->copy()->addDays((int) (ceil($passed / 14) * 14));
+    }
 
     public static function catchupAt(string $at): string
     {
