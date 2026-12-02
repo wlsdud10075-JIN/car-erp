@@ -34,6 +34,9 @@ use Illuminate\Validation\Rule;
  *   마진(sales/vat/total_margin) 절대 미포함. toArray() 금지.
  *   🔀 2026-10-14 예외 = `margin_rate`(마진율, Settlement accessor) 하나만 — 정산 행 3곳(/settlements · /payout-batches settlements[] · unbatched_paid[]).
  *      jin 이 board 요약 화면 「차량번호·마진율·건당금액」 표를 지시(마진 노출은 대표 승인 사안 — 그 승인). 마진 raw(총마진·판매마진)는 여전히 미포함.
+ *   🔀 2026-12-02 예외 둘째 = 클레임용 `/buyers/{id}/summary` 의 `vehicle` 블록에 **그 차 한 대의** `margin_rate` · `total_margin_krw`.
+ *      jin «마진율에 대한 금액도»(board 클레임 드로어 「바이어 추가 정보」 — 클레임 담당자·결재자만 보는 창, `claim_context_required` 문 뒤).
+ *      🚫 영업에게 그대로 보이는 응답(/settlements · /payout-batches)에는 금액을 넣지 않는다 — 금액이 나가는 곳은 이 한 칸뿐이다.
  * - accessor/cache 그대로 반환(raw SQL 재계산 금지 = drift). 환율0 외화 = unpaid_krw null.
  * - 본인격리 = SalesmanResolver::resolveActiveOrFail (퇴사자 403).
  */
@@ -726,7 +729,9 @@ class InternalPortalController extends Controller
      *   (board 클레임은 최종 승인 뒤에야 ERP 로 오므로 「ERP 에 클레임이 있다」만으로는 새 클레임 접수 때 못 본다 — 그래서 ①을 같이 둔다.)
      * - 값은 전부 기존 accessor·캐시(`sale_total_amount` · `sale_unpaid_amount` · `sale_unpaid_amount_krw_cache` · `unpaid_ratio` ·
      *   `Vehicle::aggregateUnpaidRatioPct`) — 다시 계산하지 않는다. 환율 없는 외화 차는 원화 합·전체 입금률에서 빠지고 `fx_missing_count` 로 센다.
-     * - 🚫 연락처·주소·정산·마진·차량 목록 없음. 접근 기록 1행 `board_buyer_summary_read`.
+     * - 🚫 연락처·주소·정산·차량 목록 없음. 접근 기록 1행 `board_buyer_summary_read`.
+     * - 마진은 **클레임이 걸린 그 차 한 대**만(2026-12-02 jin) — `vehicle.margin_rate`(비율) · `vehicle.total_margin_krw`(원화 정수). 그 차의 정산 행 accessor 그대로
+     *   (`Settlement::margin_rate` · `display_margin` — karaba 는 영업이익), 정산 행이 없거나 내수면 둘 다 null. 바이어 전체 합계에는 마진이 없다.
      */
     public function buyerSummary(Request $request, int $id): JsonResponse
     {
@@ -781,8 +786,26 @@ class InternalPortalController extends Controller
                 'unpaid' => (float) $claimCar->sale_unpaid_amount,
                 'unpaid_ratio' => $claimCar->unpaid_ratio,
                 'fully_paid' => $claimCar->sale_unpaid_amount_krw_cache !== null && $claimCar->sale_unpaid_amount_krw_cache <= 0,
-            ] : null,
+            ] + $this->claimCarMargin($claimCar) : null,
         ]]);
+    }
+
+    /**
+     * 클레임이 걸린 그 차의 마진율 · 총마진(원화) — 그 차의 정산 행 값 그대로 (jin 2026-12-02, 스펙 §21).
+     * 다시 계산하지 않는다(board 가 마진율 × 판매가로 만들면 정산환율이 달라 ERP 값과 어긋난다). 정산 행 없음 · 내수 = 둘 다 null.
+     *
+     * @return array{margin_rate: float|null, total_margin_krw: int|null}
+     */
+    private function claimCarMargin(Vehicle $car): array
+    {
+        $s = Settlement::query()->where('vehicle_id', $car->id)->orderByDesc('id')->first();
+        if ($s === null || $s->is_domestic) {
+            return ['margin_rate' => null, 'total_margin_krw' => null];
+        }
+        $s->setRelation('vehicle', $car);
+        $rate = $s->margin_rate;
+
+        return ['margin_rate' => $rate, 'total_margin_krw' => $rate === null ? null : (int) $s->display_margin];
     }
 
     /**
