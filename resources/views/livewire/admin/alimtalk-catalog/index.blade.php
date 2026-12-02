@@ -20,6 +20,11 @@ new #[Layout('components.layouts.app')] class extends Component {
     /** 🔨 경매 차량 단계별 일수 [code][group] => 일 (jin 2026-11-05) — 받을 역할(체크)은 같고 날짜만 따로. 같은 [저장]. */
     public array $escalateAuction = [];
 
+    /** 🗓️ 발송 주기(jin 2026-12-02) — code => 'daily'|'biweekly', code => 첫 발송일(Y-m-d). 역할과 같은 [저장]. */
+    public array $sendInterval = [];
+
+    public array $sendIntervalAnchor = [];
+
     /** 시각 규칙형 알림별 규칙 행: code => [['to'=>,'days'=>[],'from'=>,'till'=>,'types'=>[]], ...]. */
     public array $timeRules = [];
 
@@ -46,6 +51,10 @@ new #[Layout('components.layouts.app')] class extends Component {
             }
             if (AlimtalkRecipients::isTimeRouted($code)) {
                 $this->timeRules[$code] = AlimtalkRecipients::timeRules($code);
+            }
+            if (\App\Support\AlimtalkSchedule::supportsInterval($code)) {
+                $this->sendInterval[$code] = \App\Support\AlimtalkSchedule::interval($code);
+                $this->sendIntervalAnchor[$code] = \App\Support\AlimtalkSchedule::intervalAnchor($code)?->format('Y-m-d') ?? '';
             }
         }
         $this->holidays = implode("
@@ -593,6 +602,27 @@ new #[Layout('components.layouts.app')] class extends Component {
             ['key' => "alimtalk_roles_{$storeCode}_{$set}"],
             ['value' => implode(',', $selected), 'type' => 'string', 'description' => '알림톡 수신 역할 '.$code.' ('.$set.')'],
         );
+        // 🗓️ 발송 주기도 같은 [저장]으로 (jin 2026-12-02). 2주 주기는 첫 발송일이 있어야 한다 — 없으면 저장하지 않고 알린다.
+        if (\App\Support\AlimtalkSchedule::supportsInterval($code)) {
+            $iv = in_array($this->sendInterval[$code] ?? 'daily', \App\Support\AlimtalkSchedule::INTERVALS, true) ? $this->sendInterval[$code] : 'daily';
+            $anchor = trim((string) ($this->sendIntervalAnchor[$code] ?? ''));
+            $this->resetErrorBag('sendIntervalAnchor.'.$code);   // 앞 저장의 오류가 남아 있으면 지운다
+            if ($iv === 'biweekly' && ! preg_match('/^\d{4}-\d{2}-\d{2}$/', $anchor)) {
+                $this->addError('sendIntervalAnchor.'.$code, __('alimtalk_catalog.interval_anchor_required'));
+
+                return;
+            }
+            foreach (['alimtalk_interval_' => $iv, 'alimtalk_interval_anchor_' => $iv === 'biweekly' ? $anchor : ''] as $k => $val) {
+                Setting::updateOrCreate(['key' => $k.$storeCode.'_'.$set], ['value' => $val, 'type' => 'string', 'description' => '알림톡 발송 주기 '.$storeCode.' ('.$set.')']);
+            }
+            // 후속본(v2)과 구 코드는 같은 설정을 본다 — 화면의 두 칸을 같이 맞춘다.
+            foreach (array_keys($this->sendInterval) as $c) {
+                if (AlimtalkTemplates::baseCode($c) === $storeCode) {
+                    $this->sendInterval[$c] = $iv;
+                    $this->sendIntervalAnchor[$c] = $iv === 'biweekly' ? $anchor : '';
+                }
+            }
+        }
         // 단계별 확대 일수도 같은 [저장]으로 함께 — 체크와 숫자를 따로 저장하게 하면 한쪽만 눌러 어긋난다.
         if (AlimtalkRecipients::supportsEscalation($code)) {
             foreach ($valid as $g) {
@@ -706,6 +736,27 @@ new #[Layout('components.layouts.app')] class extends Component {
                             'noNumbers' => \App\Support\AlimtalkRecipients::hasCustomGroups($code) || \App\Support\AlimtalkRecipients::supportsEscalation($code),
                         ])
                         </div>
+                        @if(\App\Support\AlimtalkSchedule::supportsInterval($code))
+                        {{-- 🗓️ 발송 주기 (jin 2026-12-02) — 회사별. 2주에 한 번이면 첫 발송일부터 14일마다 그 요일에 나간다. --}}
+                        <div class="mt-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs" data-send-interval="{{ $code }}">
+                            <div class="mb-1 font-medium text-gray-600">{{ __('alimtalk_catalog.interval_title') }}</div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <select wire:model.live="sendInterval.{{ $code }}" class="input-filter">
+                                    <option value="daily">{{ __('alimtalk_catalog.interval_daily') }}</option>
+                                    <option value="biweekly">{{ __('alimtalk_catalog.interval_biweekly') }}</option>
+                                </select>
+                                @if(($sendInterval[$code] ?? 'daily') === 'biweekly')
+                                <label class="text-gray-500">{{ __('alimtalk_catalog.interval_anchor') }}</label>
+                                <input type="date" wire:model="sendIntervalAnchor.{{ $code }}" class="input-filter" />
+                                @endif
+                            </div>
+                            @error('sendIntervalAnchor.'.$code)<p class="mt-1 text-red-500">{{ $message }}</p>@enderror
+                            @php $nextDue = \App\Support\AlimtalkSchedule::nextDue($code); @endphp
+                            <p class="mt-1 text-[11px] text-gray-500">
+                                {{ $nextDue ? __('alimtalk_catalog.interval_next', ['date' => $nextDue->format('Y-m-d'), 'dow' => ['일', '월', '화', '수', '목', '금', '토'][$nextDue->dayOfWeek]]) : __('alimtalk_catalog.interval_note') }}
+                            </p>
+                        </div>
+                        @endif
                         <div class="mt-2 flex">
                             <button type="button" wire:click="saveRoles('{{ $code }}')" class="btn-primary ml-auto px-3 py-1 text-xs">
                                 {{ __('alimtalk_catalog.save') }}
