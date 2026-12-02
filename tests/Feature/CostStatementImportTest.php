@@ -64,6 +64,32 @@ class CostStatementImportTest extends TestCase
         $this->assertSame('999없9999', $parsed['unmatched'][0]['number']);
     }
 
+    /** 💰 jin 2026-12-02 — 매칭 · 미매칭 건수 옆에 합계를 보여 준다(명세서 총액과 맞춰 보는 용도). */
+    public function test_preview_shows_matched_and_unmatched_totals(): void
+    {
+        $this->actingAs($this->admin());
+        $this->makeVehicle('393어3064');
+        $this->makeVehicle('14주4848');
+
+        $html = Volt::test('erp.vehicles.index')
+            ->call('openCostImport')
+            ->set('costImportColumn', 'cost_towing')
+            ->set('costImportRaw', '393어3064  35000
+14주4848  65000
+999없9999  30000')
+            ->call('parseCostImport')
+            ->html();
+
+        $pick = function (string $attr) use ($html) {
+            $this->assertSame(1, preg_match('/<span[^>]*'.$attr.'[^>]*>(.*?)<\/span>/su', $html, $m), $attr);
+
+            return trim(strip_tags($m[1]));
+        };
+        $this->assertStringContainsString('100,000', $pick('data-cost-matched-sum'));
+        $this->assertStringContainsString('30,000', $pick('data-cost-unmatched-sum'));
+        $this->assertStringContainsString('130,000', $pick('data-cost-file-sum'));
+    }
+
     /** 🔀 jin 2026-11-26 — 명세서 기입은 전 칸 기존 금액에 더한다(이 차들은 기존 탁송비 30,000 으로 만들어진다). */
     public function test_apply_adds_cost_towing_to_matched_vehicles(): void
     {

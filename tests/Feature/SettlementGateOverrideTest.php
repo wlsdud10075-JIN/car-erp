@@ -492,6 +492,36 @@ class SettlementGateOverrideTest extends TestCase
         $c->set('gateSearch', '')->call('searchGateNow')->assertSet('gateTotal', 2);
     }
 
+    /** 검색해서 한 대를 처리하면 검색어를 지우고 전체 목록 첫 쪽으로 돌아간다 (jin 2026-12-02). */
+    public function test_after_an_override_the_list_returns_to_the_full_first_page(): void
+    {
+        $this->actingAs($this->finance());
+        $a = $this->freightUnpaidVehicle();
+        $this->freightUnpaidVehicle();
+
+        $c = Volt::test('erp.settlements.index')->call('openGateCandidates');
+        $c->set('gateSearch', $a->vehicle_number)->call('searchGateNow')->assertSet('gateTotal', 1);
+
+        $c->call('startGateOverride', $a->id)
+            ->set('gateReason', '운임비는 바이어가 따로 정산하기로 함')
+            ->call('confirmGateOverride');
+
+        $c->assertSet('gateSearch', '')->assertSet('gatePage', 1)->assertSet('gateTotal', 1)
+            ->assertSet('showGateCandidates', true);
+        $this->assertNotSame($a->vehicle_number, $c->get('gateRows')[0]['plate'], '방금 처리한 차는 빠지고 남은 차가 보인다');
+    }
+
+    /** 바깥을 눌러 닫기는 누르기 시작도 바깥일 때만 — 검색 칸에서 끌다가 바깥에서 놓으면 닫히던 문제. */
+    public function test_the_candidate_modal_does_not_close_on_a_drag_that_ends_outside(): void
+    {
+        $src = file_get_contents(resource_path('views/livewire/erp/settlements/index.blade.php'));
+        $at = strpos($src, 'data-gate-backdrop');
+        $this->assertNotFalse($at);
+        $tag = substr($src, strrpos(substr($src, 0, $at), '<div'), 600);
+        $this->assertStringNotContainsString('wire:click.self="closeGateCandidates"', $tag);
+        $this->assertStringContainsString('downOutside', $tag);
+    }
+
     public function test_the_candidate_list_is_paged_not_dumped_at_once(): void
     {
         $this->actingAs($this->finance());

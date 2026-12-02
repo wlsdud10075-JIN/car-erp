@@ -36,6 +36,24 @@ class VehicleAccumSearchStackTest extends TestCase
         return Vehicle::create(array_merge(['vehicle_number' => $no, 'sales_channel' => 'export', 'salesman_id' => $this->sm->id], $over));
     }
 
+    /** 🎯 누적검색은 차량번호·차대번호만 본다 (jin 2026-12-02) — 같은 글자가 컨테이너·B/L·브랜드에 있는 차는 안 쌓인다. */
+    public function test_accum_search_looks_only_at_plate_and_vin(): void
+    {
+        $byVin = $this->car('11가1111', ['nice_reg_vin' => 'KMHXX00XXXX123456']);
+        $byPlate = $this->car('99하123456');
+        $this->car('22나2222', ['container_number' => 'TEMU123456']);
+        $this->car('33다3333', ['bl_number' => 'HDMU123456']);
+        $this->car('44라4444', ['brand' => 'BRAND123456']);
+        $this->actingAs($this->clearanceUser());
+
+        $t = Volt::test('erp.vehicles.index')->set('accumSearchTerm', '123456')->call('searchAccum');
+        $this->assertEqualsCanonicalizing([$byVin->id, $byPlate->id], array_map('intval', explode(',', $t->get('ids'))));
+
+        // 메인 검색칸은 종전대로 넓다
+        $main = Volt::test('erp.vehicles.index')->set('search', 'TEMU123456')->call('applyFilters');
+        $this->assertSame(['22나2222'], $main->get('vehicles')->pluck('vehicle_number')->all());
+    }
+
     public function test_three_searches_stack_three_vehicles_in_the_list(): void
     {
         $a = $this->car('11가1111');

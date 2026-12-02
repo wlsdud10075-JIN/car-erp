@@ -591,6 +591,46 @@ class BankRemittanceTest extends TestCase
             ->get(route('erp.bank-remittances.merge-part', [$rec->id, 'invoice-pdf']))->assertForbidden();
     }
 
+    /** 모아 보내기 목록의 × (jin 2026-12-02) — 안 보낸 건을 통째로 지운다: 모든 차에서 떼고 파일도 지우고 고른 목록에서도 뺀다. */
+    public function test_batch_item_can_be_deleted_from_the_list(): void
+    {
+        [$a, $b] = $this->cars(2);
+        $keep = $this->pendingRecord($a, 'JOHN SAMPLE', 'one');
+        $gone = $this->pendingRecord($a, 'MARY SAMPLE', 'two');
+        $gone->vehicles()->attach($b->id);   // 두 대가 나눠 쓰는 기록
+        $disk = Storage::disk(config('filesystems.vehicle_docs_disk'));
+        $this->actingAs($this->finance());
+
+        $c = Volt::test('erp.vehicles.bank-remittance')->call('openBatch');
+        $this->assertStringContainsString('data-bank-batch-remove', $c->html());
+        $c->set('batchPick', [$keep->id, $gone->id])->call('removeBatchItem', $gone->id);
+
+        $this->assertNull(BankRemittance::find($gone->id));
+        $this->assertFalse($disk->exists('bank-remittances/t/two.tif'));
+        $this->assertFalse($disk->exists('bank-remittances/t/BANK_two.xlsx'));
+        $this->assertSame([$keep->id], array_map('intval', $c->get('batchPick')));
+        $this->assertNotNull(BankRemittance::find($keep->id), '다른 건은 그대로');
+        $this->assertTrue($disk->exists('bank-remittances/t/one.tif'));
+        $this->assertSame(2, AuditLog::where('action', 'bank_remittance_removed')->count(), '차마다 한 줄');
+    }
+
+    public function test_batch_delete_refuses_sent_records_and_users_who_cannot_see_the_car(): void
+    {
+        [$a] = $this->cars(1);
+        $sent = $this->pendingRecord($a, 'JOHN SAMPLE', 'one');
+        $sent->forceFill(['mailed_at' => now()])->save();
+        $open = $this->pendingRecord($a, 'MARY SAMPLE', 'two');
+
+        $this->actingAs($this->finance());
+        Volt::test('erp.vehicles.bank-remittance')->call('openBatch')->call('removeBatchItem', $sent->id);
+        $this->assertNotNull(BankRemittance::find($sent->id), '보낸 건은 못 지운다');
+
+        // 관리 — 담당 영업이 없어 그 차를 못 본다
+        $this->actingAs(User::factory()->create(['permission' => 'user', 'role' => '관리', 'email_verified_at' => now()]));
+        Volt::test('erp.vehicles.bank-remittance')->call('removeBatchItem', $open->id)->assertForbidden();
+        $this->assertNotNull(BankRemittance::find($open->id));
+    }
+
     public function test_batch_lists_only_records_the_user_can_see_and_blocks_others(): void
     {
         [$a] = $this->cars(1);

@@ -1054,7 +1054,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     <div class="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-xl bg-white p-5 shadow-2xl" data-heyman-import>
         <div class="flex items-start justify-between gap-3">
             <h3 class="text-base font-bold text-gray-800">{{ __('salesman.heyman_import.title') }}</h3>
-            <button type="button" wire:click="closeHeymanImport" class="text-xl leading-none text-gray-400 hover:text-gray-600" aria-label="{{ __('common.close') }}">&times;</button>
+            <x-erp.modal-close wire:click="closeHeymanImport" />
         </div>
         <p class="mt-1 text-xs text-gray-500">{{ __('salesman.heyman_import.hint') }}</p>
         <div class="mt-3 flex flex-wrap items-center gap-2">
@@ -1114,7 +1114,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     <div class="w-full max-w-5xl max-h-[90vh] overflow-y-auto rounded-xl bg-white p-5 shadow-2xl" data-domestic-import>
         <div class="flex items-center justify-between">
             <h3 class="text-base font-bold text-gray-800">{{ __('salesman.domestic_import.title') }}</h3>
-            <button type="button" wire:click="closeDomesticImport" class="rounded p-1 text-gray-400 hover:bg-gray-100">✕</button>
+            <x-erp.modal-close wire:click="closeDomesticImport" />
         </div>
         <p class="mt-1 text-xs text-gray-500">{{ __('salesman.domestic_import.hint') }}</p>
         <p class="mt-1 text-[11px] text-amber-700" data-domestic-size-hint>{{ __('salesman.domestic_import.size_hint') }}</p>
@@ -1198,7 +1198,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     <div class="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-xl bg-white p-5 shadow-2xl" data-payroll-import>
         <div class="flex items-center justify-between">
             <h3 class="text-base font-bold text-gray-800">{{ __('salesman.import.title') }}</h3>
-            <button type="button" wire:click="closeImport" class="rounded p-1 text-gray-400 hover:bg-gray-100">✕</button>
+            <x-erp.modal-close wire:click="closeImport" />
         </div>
         <p class="mt-1 text-xs text-gray-500">{{ __('salesman.import.hint') }}</p>
         {{-- 파일 선택은 **버튼처럼** (jin 2026-10-14 «파일선택이 그냥 텍스트 같아서») — 기본 input 은 숨기고 label 을 버튼으로. --}}
@@ -1435,9 +1435,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     {{-- 헤더 --}}
     <div class="flex items-center justify-between border-b px-5 py-4">
         <h2 class="text-base font-bold text-gray-800">{{ $editingId ? __('salesman.edit_title') : __('salesman.create_title') }}</h2>
-        <button wire:click="close" class="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100">
-            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-        </button>
+        <x-erp.modal-close wire:click="close" />
     </div>
 
     {{-- 폼 --}}

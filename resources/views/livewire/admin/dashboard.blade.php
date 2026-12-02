@@ -1892,9 +1892,7 @@ new #[Layout('components.layouts.app')] class extends Component
 
             <div class="mb-6 flex items-center justify-between">
                 <h3 class="font-bold text-gray-800">{{ __('admin_dash.widget_settings') }}</h3>
-                <button @click="settingsOpen = false" class="text-gray-400 hover:text-gray-600" type="button">
-                    <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
-                </button>
+                <x-erp.modal-close @click="settingsOpen = false" />
             </div>
 
             <p class="mb-4 text-xs text-gray-500">{{ __('admin_dash.widget_panel_hint') }}</p>

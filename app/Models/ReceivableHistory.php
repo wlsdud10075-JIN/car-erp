@@ -230,8 +230,14 @@ class ReceivableHistory extends Model
                 $date = substr((string) $this->collected_at, 0, 10);
                 $autoRate = (! $linked || ($linked->confirmed_at === null
                         && ($linked->payment_date?->toDateString() !== $date || $linked->exchange_rate === null)))
-                    ? (FinalPayment::autoRateFields($cur, $date) ?: ['exchange_rate' => null])
+                    ? FinalPayment::autoRateFieldsOrBlank($cur, $date)
                     : [];   // 확정 잔금 — 환율을 안 건드린다
+                // 환율은 그대로 두는 줄도 금액이 바뀌면 원화 환산은 다시 맞춘다 (2026-12-02 — raw update 라 훅이 안 돌아
+                //   자동 기록 기간에 금액만 고치면 amount_krw 가 옛 금액으로 남았다. 정산 계산엔 안 쓰이는 보관값).
+                if ($autoRate === [] && $linked && $linked->exchange_rate !== null) {
+                    $amt = (float) ($this->amount ?? 0);
+                    $payload['amount_krw'] = $amt > 0 ? round($amt * (float) $linked->exchange_rate, 2) : null;
+                }
             }
             if ($autoRate !== null) {
                 if ($autoRate !== []) {

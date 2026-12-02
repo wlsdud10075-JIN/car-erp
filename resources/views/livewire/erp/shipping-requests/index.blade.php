@@ -1296,7 +1296,7 @@ new #[Layout('components.layouts.app')] class extends Component
         <div class="w-full max-w-lg rounded-xl bg-white p-5 shadow-xl max-h-[90vh] overflow-y-auto" x-data="{ copied: false }">
             <div class="mb-3 flex items-center justify-between">
                 <h3 class="text-base font-bold text-gray-800">✍ {{ __('signed_contract.request_btn') }} · {{ $signContractNo }}</h3>
-                <button type="button" wire:click="$set('showSignModal', false)" class="text-gray-400 hover:text-gray-600">✕</button>
+                <x-erp.modal-close wire:click="$set('showSignModal', false)" />
             </div>
             <p class="mb-2 text-sm text-gray-600">{{ __('signed_contract.modal.hint') }}</p>
             <div class="flex gap-2">

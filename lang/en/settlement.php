@@ -131,6 +131,8 @@ return [
         'search_btn' => 'Search',
         'search_empty' => 'No match.',
         'refresh' => 'Refresh',
+        'page_prev' => 'Prev',
+        'page_next' => 'Next',
         'refresh_title' => 'The list is computed once when opened (to keep the screen fast). Press to recompute.',
         'col_vehicle' => 'Vehicle',
         'col_salesman' => 'Salesperson',

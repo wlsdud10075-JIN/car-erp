@@ -686,13 +686,24 @@ new #[Layout('components.layouts.app')] class extends Component {
                 $p->amount = $new['amount'];
                 $p->payment_date = $new['payment_date'];
                 $p->note = $new['note'];
+                // 💱 자동 기록 기간 — 미확정 판매 입금 줄의 입금일이 바뀌었거나 환율이 비어 있으면 「입금일 전날 마감」으로 다시 적는다
+                //    (2026-12-02 — 차량 창·채권관리는 그랬는데 여기만 옛 날짜 환율이 남았다). 확정 줄은 안 건드린다.
+                $rateRefreshed = false;
+                if ($p instanceof FinalPayment && $p->confirmed_at === null && \App\Models\Setting::paymentRateAutoActive()) {
+                    $cur = $p->vehicle?->currency;
+                    if ($cur && $cur !== 'KRW' && ($p->isDirty('payment_date') || $p->exchange_rate === null)) {
+                        $p->fill(FinalPayment::autoRateFieldsOrBlank($cur, (string) $new['payment_date']));
+                        $rateRefreshed = true;
+                    }
+                }
                 $p->save();   // 모델 훅 = 현금 게이트(감액 통과)·재배분·캐시·(확정분) 감사
 
                 // 채권관리 미러(입금 줄)도 같은 숫자를 보여야 한다. 모델 save 는 RH::saved → syncFinalPayment 로
                 //   되돌아오므로 query builder 로만 맞춘다(미수 계산엔 안 쓰이는 표시용 행).
                 if ($p instanceof FinalPayment) {
                     ReceivableHistory::query()->where('final_payment_id', $p->id)
-                        ->update(['amount' => $new['amount'], 'collected_at' => $new['payment_date']]);
+                        ->update(['amount' => $new['amount'], 'collected_at' => $new['payment_date']]
+                            + ($rateRefreshed ? ['exchange_rate' => $p->exchange_rate] : []));
                 }
 
                 // 🔀 2026-10-23 — 감사는 모델 훅(PaymentAudit)이 확정 여부와 상관없이 남긴다. 여기서 또 적으면 이중 기록이다.

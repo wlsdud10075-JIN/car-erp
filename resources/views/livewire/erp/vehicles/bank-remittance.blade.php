@@ -103,6 +103,38 @@ new class extends Component {
         $this->reset(['replaceId', 'replaceFile']);
     }
 
+    /**
+     * 목록의 × — 안 보낸 기록을 지운다(jin 2026-12-02). 합치는 중에는 막는다(지금 합치는 파일에 들어 있을 수 있다).
+     * 지운 건이 합쳐 둔 PDF 에 들어 있었으면 그 PDF 는 버린다 — 고른 목록이 달라져 다시 합쳐야 한다.
+     */
+    public function removeBatchItem(int $id): void
+    {
+        $user = auth()->user();
+        abort_unless(BankRemittanceService::canUse($user), 403);
+        if ($this->mergeBusy) {
+            $this->dispatch('notify', message: __('vehicle.bank.batch_remove_busy'), type: 'warning');
+
+            return;
+        }
+        $rec = BankRemittance::with('vehicles')->findOrFail($id);
+        try {
+            BankRemittanceService::removeUnsent($user, $rec);
+        } catch (\DomainException $e) {
+            $this->dispatch('notify', message: $e->getMessage(), type: 'error');
+
+            return;
+        }
+        $wasPicked = in_array($id, array_map('intval', $this->batchPick), true);
+        $this->batchPick = array_values(array_filter($this->batchPick, fn ($v) => (int) $v !== $id));
+        if ($wasPicked && $this->mergedToken !== '') {
+            $this->dropMerged();
+        }
+        if ($this->replaceId === $id) {
+            $this->reset(['replaceId', 'replaceFile']);
+        }
+        $this->dispatch('notify', message: __('vehicle.bank.removed'), type: 'success');
+    }
+
     private function hasMerged(): bool
     {
         $path = BankRemittanceService::mergedTmpPath($this->mergedToken);
@@ -497,7 +529,7 @@ new class extends Component {
                 <h3 class="text-base font-semibold text-gray-900">🏦 {{ __('vehicle.bank.title') }}</h3>
                 <p class="mt-0.5 text-xs text-gray-500">{{ __('vehicle.bank.subtitle') }}</p>
             </div>
-            <button type="button" wire:click="closeBank" class="text-gray-400 hover:text-gray-700">&times;</button>
+            <x-erp.modal-close wire:click="closeBank" />
         </div>
 
         <div class="mt-3 flex flex-wrap gap-1.5" data-bank-cars>
@@ -672,7 +704,7 @@ new class extends Component {
                 <h3 class="text-base font-semibold text-gray-900">📤 {{ __('vehicle.bank.batch_title') }}</h3>
                 <p class="mt-0.5 text-xs text-gray-500">{{ __('vehicle.bank.batch_subtitle') }}</p>
             </div>
-            <button type="button" wire:click="closeBatch" class="text-gray-400 hover:text-gray-700">&times;</button>
+            <x-erp.modal-close wire:click="closeBatch" />
         </div>
 
         @if($pending->isEmpty())
@@ -696,6 +728,11 @@ new class extends Component {
                                 <span class="text-gray-500">{{ $p->vehicles->pluck('vehicle_number')->implode(', ') }}</span>
                             </label>
                             <span class="text-gray-400">{{ $p->created_at?->format('m-d H:i') }}@if($p->creator) · {{ $p->creator->name }}@endif</span>
+                            {{-- × 이 건 지우기 (jin 2026-12-02) — 팩스로 보냈거나 잘못 만든 건. 차의 서류탭에서도 같이 지워진다. --}}
+                            <button type="button" wire:click="removeBatchItem({{ $p->id }})"
+                                    wire:confirm="{{ __('vehicle.bank.batch_remove_confirm', ['name' => $p->remitter_name, 'cars' => $p->vehicles->pluck('vehicle_number')->implode(', ')]) }}"
+                                    class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-xl leading-none text-gray-400 hover:bg-rose-50 hover:text-rose-600"
+                                    title="{{ __('vehicle.bank.batch_remove') }}" aria-label="{{ __('vehicle.bank.batch_remove') }}" data-bank-batch-remove>&times;</button>
                         </div>
                         <div class="mt-2 flex flex-wrap items-center gap-2">
                             <a href="{{ route('erp.bank-remittances.file', [$p->id, 'remittance']) }}" class="inline-flex items-center gap-1.5 rounded-md border border-gray-300 bg-white px-2.5 py-1.5 font-medium text-gray-700 shadow-sm hover:bg-gray-50">
@@ -806,7 +843,7 @@ new class extends Component {
                 <h3 class="text-base font-semibold text-gray-900">✏️ {{ __('vehicle.bank.replace_title') }}</h3>
                 <p class="mt-0.5 text-xs text-gray-500">{{ __('vehicle.bank.replace_subtitle', ['name' => $replaceRec->remitter_name]) }}</p>
             </div>
-            <button type="button" wire:click="cancelReplace" class="text-gray-400 hover:text-gray-700">&times;</button>
+            <x-erp.modal-close wire:click="cancelReplace" />
         </div>
         <p class="mt-3 break-all rounded-md bg-gray-50 px-3 py-2 text-xs text-gray-600">
             {{ __('vehicle.bank.replace_current') }} <span class="font-medium text-gray-800">{{ $replaceRec->invoice_name ?: '—' }}</span>
