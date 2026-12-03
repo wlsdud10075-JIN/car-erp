@@ -82,7 +82,7 @@ class AuditArea
         'shipment_added' => self::EXPORT, 'shipment_removed' => self::EXPORT, 'freight_usd_import' => self::EXPORT,
         'unpaid_override_approved' => self::EXPORT, 'forwarding_invoice_paid' => self::EXPORT, 'forwarding_invoice_unpaid' => self::EXPORT,
         // 정산
-        'ledger_field_unlocked' => self::SETTLE, 'settlement_removed_unpaid_revived' => self::SETTLE, 'settlement_reanchored' => self::SETTLE,
+        'ledger_field_unlocked' => self::SETTLE, 'secondary_bulk_closed' => self::SETTLE, 'settlement_removed_unpaid_revived' => self::SETTLE, 'settlement_reanchored' => self::SETTLE,
         'settlement_gate_overridden' => self::SETTLE, 'settlement_gate_override_released' => self::SETTLE,
         'approved' => self::SETTLE, 'rejected' => self::SETTLE, 'dummy_resnap' => self::SETTLE,
         'payout_adjustment_added' => self::SETTLE, 'payout_adjustment_removed' => self::SETTLE, 'payout_approved_via_link' => self::SETTLE,

@@ -1993,16 +1993,8 @@ new #[Layout('components.layouts.app')] class extends Component
      */
     private function secondaryCloseBlocker(Settlement $settlement): ?string
     {
-        if ($settlement->secondary_status !== 'pending') {
-            return 'settlement.notify.close_not_pending';
-        }
-
-        [$exchangeDiff] = $this->calculateExchangeDifference($settlement);
-        if ($exchangeDiff === null) {
-            return 'settlement.notify.close_needs_rate';
-        }
-
-        return null;
+        // 🧩 단일 출처 = SecondaryCloseService (2026-12-03) — 콘솔 일괄 마감(settlements:close-secondary)과 같은 판정.
+        return \App\Services\SecondaryCloseService::blocker($settlement);
     }
 
     public function closeSecondarySettlement(int $id): void
@@ -2040,51 +2032,8 @@ new #[Layout('components.layouts.app')] class extends Component
      */
     private function closeOne(Settlement $settlement): array
     {
-        // 환차 계산 (2026-07-06 재피벗) — 실입금KRW − baseline(총판매가×판매환율).
-        [$exchangeDiff, $usedRate] = $this->calculateExchangeDifference($settlement);
-
-        // 💱 분해 박제 (jin 2026-10-06) — 마감 **전** 값으로 환차분/비용분을 계산해 함께 저장한다.
-        //    마감 뒤엔 `secondaryBreakdown()` 이 이 저장값만 읽는다(미수 남은 차에 뒤늦게 돈이 들어와도 안 움직인다).
-        $breakdown = $settlement->secondaryBreakdown();
-
-        $update = [
-            'secondary_status' => 'closed',
-            'secondary_closed_at' => now(),
-            'exchange_difference_krw' => $exchangeDiff,
-            'secondary_fx_krw' => $breakdown['fx'] ?? null,
-            'secondary_cost_krw' => $breakdown['cost'] ?? null,
-        ];
-        if ($usedRate !== null) {
-            $update['exchange_rate_at_close'] = $usedRate;
-        }
-        $settlement->update($update);
-
-        // 새회의 #8 보강 (2026-05-23) — 캐리오버 계산.
-        // carryover_out_krw = closed actual_payout (cost·환차 모두 반영) - paid snapshot actual_payout
-        // 다음 영업담당자 정산 creating 훅이 자동 흡수.
-        // 🚨 paid 스냅샷이 없는 행(엑셀 적재분 · 스크립트 지급분)은 이월을 만들지 않는다 (2026-09-22).
-        //    `?? 0` 이면 「마감 실지급액 − 0」= 실지급액 **전액**이 이월로 둔갑해 다음 정산에서 **한 번 더 지급**된다.
-        //    실측 ssancarerp: 2026-08-10 지급 426행이 스냅샷 없이 2차 대기 중이었다. 기준이 없으면 이월도 없다.
-        if ($settlement->confirmed_snapshot === null) {
-            return [$exchangeDiff, 0];
-        }
-        // 🔁 사내직원 등급 재평가 (jin 2026-10-21 «(나)») — 지급 뒤 총마진이 바뀌어 등급이 넘어갔으면(20만↔10만·0)
-        //    마감 때 새 등급으로 다시 매긴다. 차액은 아래 이월(carryover_out)로 → 다음 월정산 「미청산 이월」 줄.
-        //    재무가 직접 넣은 건당액·박제 없는 행은 그대로(Settlement::retieredPerUnitAtClose). per_unit_amount 변경은 감사로그에 남는다.
-        $fresh = $settlement->fresh(['vehicle.finalPayments', 'vehicle.receivableHistories', 'salesman']);
-        $retiered = $fresh->retieredPerUnitAtClose();
-        //    ⚠️ 건당액이 빈칸(null)인 옛 지급분은 원래 실시간 등급이라 손댈 것이 없다(채우면 감사로그 소음만 — ssancarerp 224건).
-        if ($retiered !== null && $fresh->per_unit_amount !== null && $retiered !== (int) $fresh->per_unit_amount) {
-            $fresh->update(['per_unit_amount' => $retiered]);
-        }
-        $paidSnapshotPayout = (int) ($settlement->confirmed_snapshot['actual_payout'] ?? 0);
-        $closedPayout = $settlement->fresh()->actual_payout;
-        $carryoverOut = $closedPayout - $paidSnapshotPayout;
-        if ($carryoverOut !== 0) {
-            $settlement->update(['carryover_out_krw' => $carryoverOut]);
-        }
-
-        return [$exchangeDiff, $carryoverOut];
+        // 🧩 계산은 SecondaryCloseService 한 곳(2026-12-03) — 화면과 콘솔 일괄 마감이 같은 식을 쓴다. 화면은 항상 이월을 붙인다.
+        return \App\Services\SecondaryCloseService::closeOne($settlement);
     }
 
     // -- 2차 정산 완료 일괄 (jin 2026-08-26) ---------------------------------
@@ -2250,21 +2199,6 @@ new #[Layout('components.layouts.app')] class extends Component
             message: __('settlement.batch.close_done', ['ok' => $ok, 'skip' => $skip + $fail]),
             type: ($skip + $fail) > 0 ? 'warning' : 'success'
         );
-    }
-
-    /**
-     * 회의확장씬 #7 Step C-4 — 정산 시점 환율 재계산 환차.
-     *
-     * 🔀 **2026-09-20 — 식을 `Settlement::computeExchangeDifference()` 로 옮겼다**(계산 무변경).
-     *    엑셀 내보내기·목록이 같은 값을 그려야 하는데 이 화면 안에만 있어서 쓸 수가 없었다(§8 #44·#45).
-     *    여긴 2차 마감 경로의 호출 형태(`[diff, rate]`)를 유지하는 얇은 래퍼로만 남긴다.
-     *
-     * @return array{0: float|null, 1: float|null}  [diff KRW, rate used]
-     *   rate 는 항상 null — exchange_rate_at_close 컬럼은 deprecate(closed 감사행만 보존).
-     */
-    private function calculateExchangeDifference(Settlement $settlement): array
-    {
-        return [$settlement->computeExchangeDifference(), null];
     }
 
     private function resetForm(): void
