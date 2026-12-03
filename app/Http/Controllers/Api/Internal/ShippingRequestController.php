@@ -52,6 +52,14 @@ class ShippingRequestController extends Controller
      *    🚫 `warehouse_out_date` 로 거르지 않는다: 운영에 **반입지 없이 출고일만 찍힌 차**가 많아
      *       (heymanerp 실측) 지금 보이던 후보가 대량으로 사라진다(SKILLS §8 #38 형태).
      *
+     * 🚢 **이미 출항한 차는 뺀다 (2026-12-03, jin «배에 타서 바다 위인 차는 board 선적요청에 안 떴으면»)** —
+     *    `shipping_date ≤ 오늘`(23:59:59 경계 = `Vehicle::departedDateBoundary`, 채권·운항 화면이 「떠났다」고 보는 것과 같은 식).
+     *    ETA 는 안 본다(출항했는데 ETA 를 안 적은 차도 배 위). 선적일이 비었거나 **미래**(예정)면 그대로 남는다 —
+     *    선적대기 항로(항구 주차장 대기)도 선적일이 지나기 전까지 남는다.
+     *    실측 12-03: ssancarerp 후보 4,704대 중 4,298대(91% — 대부분 옛 엑셀 적재 차) · heymanerp 140 중 95 · karabaerp 0.
+     *    ⚠️ 알고 가는 것 = 예정일로 적은 선적일이 지났는데 안 떠난 차는 날짜를 고칠 때까지 빠진다 · 떠난 뒤엔 묶을 수 없다.
+     *    🚫 `scopeDeparted` 를 통째로 쓰지 않는다 — 그 안의 `warehouse_out_date` 는 위 금지 그대로다.
+     *
      * 📊 **미수 필드 동봉 (요청 ②)** — 완납 차만 오던 시절엔 없어도 됐지만, 이제 영업이 어느 차가
      *    미완납인지 모른 채 묶게 된다. 이름은 `/sales`·`/receivables` 와 **같게** 쓴다(§8 #44).
      *    ⚠️ `unpaid_krw` 는 **null 을 그대로 흘린다** — 환율 미입력이라 완납 판정이 불가능하다는 뜻이고,
@@ -77,6 +85,8 @@ class ShippingRequestController extends Controller
             ->where(fn ($q) => $q->whereNull('bl_loading_location')->orWhere(
                 fn ($q2) => $q2->onShippingWaitRoute()
             ))
+            // 🚢 이미 출항한 차(선적일 ≤ 오늘)는 계획 대상이 아니다 — 위 주석 「이미 출항한 차는 뺀다」.
+            ->where(fn ($q) => $q->whereNull('shipping_date')->orWhere('shipping_date', '>', Vehicle::departedDateBoundary()))
             ->whereNotIn('id', $inOpenBundle)
             ->with('buyer.consignees')
             ->get()

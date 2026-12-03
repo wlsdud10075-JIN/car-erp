@@ -144,6 +144,29 @@ class BoardShippableScopeTest extends TestCase
     }
 
     /** 남의 차·open 묶음 제외는 종전 그대로. */
+    /**
+     * 🚢 이미 출항한 차는 후보가 아니다 (jin 2026-12-03 «배에 타서 바다 위인 차는 board 선적요청에 안 떴으면»).
+     * 선적일이 오늘이거나 지났으면 빠지고(ETA 유무 무관), 비었거나 미래(예정)면 남는다.
+     */
+    public function test_vehicles_that_already_sailed_are_not_candidates(): void
+    {
+        $s = $this->salesman();
+        $sale = ['sale_price' => 5_000_000, 'sale_date' => '2026-07-01'];
+        $none = $this->vehicle($s, $sale);
+        $future = $this->vehicle($s, $sale + ['shipping_date' => now()->addDays(3)->toDateString()]);
+        $today = $this->vehicle($s, $sale + ['shipping_date' => now()->toDateString()]);
+        $pastNoEta = $this->vehicle($s, $sale + ['shipping_date' => now()->subDays(10)->toDateString()]);
+        $pastEta = $this->vehicle($s, $sale + ['shipping_date' => now()->subDays(40)->toDateString(), 'eta_date' => now()->subDays(5)->toDateString()]);
+
+        $ids = $this->shippableIds($s);
+
+        $this->assertContains($none->id, $ids, '선적일 없는 차는 그대로 후보');
+        $this->assertContains($future->id, $ids, '미래 선적일(예정)은 아직 안 떠난 차');
+        $this->assertNotContains($today->id, $ids, '오늘 선적일 = 떠난 날(경계 포함)');
+        $this->assertNotContains($pastNoEta->id, $ids, 'ETA 를 안 적었어도 선적일이 지났으면 배 위');
+        $this->assertNotContains($pastEta->id, $ids);
+    }
+
     public function test_scope_and_open_bundle_exclusion_survive(): void
     {
         $s = $this->salesman();
