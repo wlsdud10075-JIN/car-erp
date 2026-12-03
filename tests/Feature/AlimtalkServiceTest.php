@@ -250,6 +250,9 @@ class AlimtalkServiceTest extends TestCase
 
         $this->assertSame('skipped', $log->status);
         Http::assertNothingSent();
+        // 🔇 꺼진 알림은 줄을 남기지 않는다 (jin 2026-12-03 «건너뜀은 쌓일 필요 없다» — ssancarerp 신규 차량 알림 30일 767줄).
+        $this->assertSame(0, AlimtalkLog::count(), '꺼져서 안 보낸 것은 로그에 쌓지 않는다');
+        $this->assertFalse($log->exists);
     }
 
     public function test_unconfigured_skips(): void

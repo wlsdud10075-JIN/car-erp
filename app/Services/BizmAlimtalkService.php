@@ -107,7 +107,11 @@ class BizmAlimtalkService
             return new AlimtalkLog($base + ['status' => 'skipped', 'error' => '오늘 이미 발송됨 — 따라잡기 생략']);
         }
         if (! $this->config->canSend($code)) {
-            return AlimtalkLog::create($base + ['status' => 'skipped', 'error' => 'disabled_or_unconfigured']);
+            // 🔇 꺼진 알림은 줄을 남기지 않는다 (jin 2026-12-03 «건너뜀은 쌓일 필요는 없을 것 같은데»).
+            //    정기 알림은 10-19 부터 커맨드가 먼저 걸러 줄이 없었지만, 그 자리에서 보내는 알림(board 로 차가 들어올 때의
+            //    신규 차량 등록 · 월정산 완료 등)은 여기까지 와서 받는 사람 수만큼 skipped 가 쌓였다
+            //    (ssancarerp 30일 767줄 · 전 기간 skipped 22,933줄 / 전체 31,214줄). 돌려주는 값은 종전과 같다(저장만 안 한다).
+            return new AlimtalkLog($base + ['status' => 'skipped', 'error' => 'disabled_or_unconfigured']);
         }
 
         $message = AlimtalkTemplates::render($code, $vars);

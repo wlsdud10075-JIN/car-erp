@@ -78,10 +78,13 @@ class AlimtalkMonthlyClosing extends Command
 
             if ($reason = $this->blockedReason($month)) {
                 // 왜 안 나갔는지 로그 화면에 남긴다 — laravel.log 에만 남기면 아무도 모른다(SKILLS §8 #38).
-                foreach ($recipients as $phone) {
+                //   🔇 2026-12-03 (jin «건너뜀은 쌓일 필요 없다») — 같은 사유는 **한 줄만**. 종전엔 승인될 때까지 매일 · 받는 사람마다
+                //   한 줄씩 쌓였다(3일에 12줄). 사유 문구에 귀속월이 들어 있어 달이 바뀌면 새로 한 줄 남는다.
+                $already = AlimtalkLog::where('template_code', 'erp_monthly_closing')->where('status', 'skipped')->where('error', $reason)->exists();
+                if (! $already) {
                     AlimtalkLog::create([
                         'template_code' => 'erp_monthly_closing',
-                        'phone' => preg_replace('/[^0-9]/', '', $phone),
+                        'phone' => preg_replace('/[^0-9]/', '', (string) reset($recipients)),
                         'status' => 'skipped',
                         'error' => $reason,
                     ]);
