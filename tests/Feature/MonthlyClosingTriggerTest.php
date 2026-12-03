@@ -89,6 +89,11 @@ class MonthlyClosingTriggerTest extends TestCase
         $this->assertSame('skipped', $log->status);
         $this->assertStringContainsString('최종 승인되지 않아', (string) $log->error);
         $this->assertNull(Setting::get(AlimtalkMonthlyClosing::sentKey($this->month)));
+
+        // 🔇 같은 사유는 한 줄만 (jin 2026-12-03) — 승인될 때까지 매일 다시 돌아도 줄이 늘지 않는다.
+        $this->artisan('alimtalk:monthly-closing', ['month' => $this->month])->assertExitCode(0);
+        $this->artisan('alimtalk:monthly-closing', ['month' => $this->month])->assertExitCode(0);
+        $this->assertSame(1, AlimtalkLog::where('template_code', 'erp_monthly_closing')->where('status', 'skipped')->count());
     }
 
     /** 승인되면 그때 나간다 — 게이트가 열린다. */
