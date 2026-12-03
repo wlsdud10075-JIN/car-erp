@@ -19,7 +19,7 @@ new #[Layout('components.layouts.app')] class extends Component {
 
     public function mount(): void
     {
-        abort_unless(auth()->user()?->isSuperAdmin(), 403);
+        abort_unless(auth()->user()?->canAccessAdmin(), 403);
     }
 
     public function updatedPerPage(): void
@@ -54,7 +54,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     /** 미도달/실패 1건 확인 처리 — 확인 전까지 사이드바 배지에 남는다. */
     public function acknowledge(int $id): void
     {
-        abort_unless(auth()->user()?->isSuperAdmin(), 403);
+        abort_unless(auth()->user()?->canAccessAdmin(), 403);
 
         $log = AlimtalkLog::whereKey($id)->needsAttention()->first();
         if ($log) {
@@ -73,7 +73,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     /** 주의 필요(미도달·실패) 전체 확인 처리 — 「확인 필요」 필터를 켠 상태에서만 보인다(실수로 다 지우지 않게). */
     public function acknowledgeAll(): void
     {
-        abort_unless(auth()->user()?->isSuperAdmin(), 403);
+        abort_unless(auth()->user()?->canAccessAdmin(), 403);
 
         AlimtalkLog::query()->needsAttention()->update([
             'acknowledged_at' => now(),
@@ -118,6 +118,7 @@ new #[Layout('components.layouts.app')] class extends Component {
 }; ?>
 
 <div wire:poll.30s>
+    @php($showBody = (bool) auth()->user()?->isSuperAdmin())
 <div class="flex h-full flex-col gap-4 p-3 md:p-6">
 
     <div class="flex items-center justify-between">
@@ -211,8 +212,9 @@ new #[Layout('components.layouts.app')] class extends Component {
                         @endif
                     </td>
                     <td class="py-2 pr-4 text-gray-700 whitespace-nowrap">{{ $log->vehicle?->vehicle_number ?? '-' }}</td>
-                    <td class="py-2 pr-4 text-xs max-w-sm whitespace-normal break-words {{ $log->reasonLabel() ? 'text-red-600' : 'text-gray-500' }}" title="{{ $log->error ?? $log->message }}">
-                        {{ $log->reasonLabel() ?? $log->retryNote() ?? $log->smsFallbackLabel() ?? \Illuminate\Support\Str::limit($log->message, 40) }}
+                    <td class="py-2 pr-4 text-xs max-w-sm whitespace-normal break-words {{ $log->reasonLabel() ? 'text-red-600' : 'text-gray-500' }}" title="{{ $log->error ?? ($showBody ? $log->message : '') }}" data-at-reason>
+                        {{-- 본문은 시스템관리자에게만 (2026-12-03) — 대표용 자금보고 · 월결산 본문이 그대로 남아 있다. 사유 · 재발송 · 대체문자 표시는 누구에게나. --}}
+                        {{ $log->reasonLabel() ?? $log->retryNote() ?? $log->smsFallbackLabel() ?? ($showBody ? \Illuminate\Support\Str::limit($log->message, 40) : '') }}
                     </td>
                     <td class="py-2 pr-4 whitespace-nowrap">
                         @if(is_null($log->acknowledged_at) && ($log->status === 'failed' || $log->report_status === 'undelivered'))

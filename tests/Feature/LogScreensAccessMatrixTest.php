@@ -2,8 +2,10 @@
 
 namespace Tests\Feature;
 
+use App\Models\AlimtalkLog;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Livewire\Volt\Volt;
 use Tests\TestCase;
 
 /**
@@ -11,7 +13,8 @@ use Tests\TestCase;
  *
  *   운영 로그 3종 (문서접근·감사·메일발송) = **[관리] 이상**
  *      시스템관리자(super) · 최고관리자(admin) · 업무관리자(manager) · role='관리'
- *   알림톡 2종 (알림톡 로그·알림톡 안내)   = **시스템관리자 전용**
+ *   알림톡 로그 = **업무관리자 이상**(super · admin · manager — jin 2026-12-03 «나만 보니까 오류 난지 모른다»). 본문은 super 만.
+ *   알림톡 안내(수신자 · 주기 설정) = **시스템관리자 전용**
  *
  * 라우트 미들웨어(operation-logs / super-admin)와 컴포넌트 mount 가드 이중으로 막는다.
  */
@@ -26,7 +29,6 @@ class LogScreensAccessMatrixTest extends TestCase
     ];
 
     private const SUPER_ONLY_ROUTES = [
-        '/admin/alimtalk-logs',
         '/admin/alimtalk-catalog',
     ];
 
@@ -78,6 +80,35 @@ class LogScreensAccessMatrixTest extends TestCase
             $this->actingAs($this->user('user', '관리'))->get($route)
                 ->assertForbidden("role=관리 가 {$route} 에 뚫림");
         }
+    }
+
+    /** 알림톡 로그 = 업무관리자 이상. 관리 · 그 밖의 역할은 못 연다. 확인 처리도 같은 범위. */
+    public function test_alimtalk_logs_open_to_manager_and_above(): void
+    {
+        foreach (['super', 'admin', 'manager'] as $permission) {
+            $this->actingAs($this->user($permission))->get('/admin/alimtalk-logs')->assertOk("{$permission} 이 알림톡 로그 접근 불가");
+        }
+        foreach (['관리', '재무', '수출통관', '영업'] as $role) {
+            $this->actingAs($this->user('user', $role))->get('/admin/alimtalk-logs')->assertForbidden("role={$role} 이 알림톡 로그에 뚫림");
+        }
+
+        $failed = AlimtalkLog::create(['template_code' => 'erp_sale_unpaid', 'phone' => '01000000000', 'message' => 'm', 'status' => 'failed', 'error' => 'K101']);
+        Volt::actingAs($this->user('manager'))->test('admin.alimtalk-logs.index')->call('acknowledge', $failed->id);
+        $this->assertNotNull($failed->fresh()->acknowledged_at, '업무관리자도 확인 처리를 한다');
+        Volt::actingAs($this->user('user', '관리'))->test('admin.alimtalk-logs.index')->assertForbidden();
+    }
+
+    /** 본문은 시스템관리자에게만 — 대표용 자금보고 · 월결산 본문이 로그에 그대로 남는다. 실패 사유는 누구에게나 보인다. */
+    public function test_alimtalk_log_body_is_shown_to_super_only(): void
+    {
+        AlimtalkLog::create(['template_code' => 'erp_capital_weekly', 'phone' => '01000000000', 'message' => '통장잔액비밀문구 1,234,567,890원', 'status' => 'sent']);
+        AlimtalkLog::create(['template_code' => 'erp_sale_unpaid', 'phone' => '01000000001', 'message' => '본문', 'status' => 'failed', 'error' => 'K101']);
+
+        foreach (['admin', 'manager'] as $permission) {
+            $this->actingAs($this->user($permission))->get('/admin/alimtalk-logs')
+                ->assertOk()->assertDontSee('통장잔액비밀문구')->assertSee('K101');
+        }
+        $this->actingAs($this->user('super'))->get('/admin/alimtalk-logs')->assertSee('통장잔액비밀문구');
     }
 
     /** 권한 헬퍼 자체도 고정 — 미들웨어·컴포넌트·사이드바가 전부 이걸 본다. */

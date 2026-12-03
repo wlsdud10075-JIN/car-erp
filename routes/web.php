@@ -238,10 +238,15 @@ Route::middleware(['auth', 'verified', 'operation-logs'])->prefix('admin')->name
     Volt::route('mail-delivery-logs', 'admin.mail-delivery-logs.index')->name('mail-delivery-logs.index');
 });
 
-// 알림톡 계열 — 시스템관리자 전용 (jin 2026-07-28). 위 운영 로그와 게이트가 다르다.
-Route::middleware(['auth', 'verified', 'super-admin'])->prefix('admin')->name('admin.')->group(function () {
-    // 알림톡 발송·도달 로그 (2026-07-13) — 전송결과 폴링 결과 + 미도달 확인.
+// 알림톡 발송·도달 로그 (2026-07-13) — 전송결과 폴링 결과 + 미도달 확인.
+//   🔀 2026-12-03 (jin «최고관리자와 업무관리자까지는 열어야 — 나만 보니까 오류 난지 모른다») — 업무관리자 이상(`canAccessAdmin`).
+//   본문은 시스템관리자에게만 보인다(대표용 자금보고·월결산 본문이 로그에 그대로 남는다).
+Route::middleware(['auth', 'verified', 'admin'])->prefix('admin')->name('admin.')->group(function () {
     Volt::route('alimtalk-logs', 'admin.alimtalk-logs.index')->name('alimtalk-logs.index');
+});
+
+// 알림톡 안내(수신자 · 주기 설정) — 시스템관리자 전용 (jin 2026-07-28). 위 운영 로그와 게이트가 다르다.
+Route::middleware(['auth', 'verified', 'super-admin'])->prefix('admin')->name('admin.')->group(function () {
     // 알림톡 안내 카탈로그 (2026-07-23) — 누가·언제·어떤 내용을 받는지 한눈에 (읽기 전용).
     Volt::route('alimtalk-catalog', 'admin.alimtalk-catalog.index')->name('alimtalk-catalog.index');
 });

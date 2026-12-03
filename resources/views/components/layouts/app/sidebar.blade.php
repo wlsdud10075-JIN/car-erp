@@ -117,7 +117,8 @@
     // 2026-07-13 — 알림톡 미도달(+발송실패) 미확인 건수. 배지 ↔ 메뉴 게이트 일치 필수
     //   (2026-07-28 jin: 메뉴를 super 전용으로 좁히면서 배지 계산도 같이 좁힘 — 안 그러면
     //    admin 에게 메뉴 없이 배지 숫자만 뜨는 유령 알림이 된다).
-    $alimtalkFailBadge = $user->isSuperAdmin()
+    //   🔀 2026-12-03 (jin) — 알림톡 로그를 업무관리자 이상에게 열면서 배지도 같은 게이트로.
+    $alimtalkFailBadge = $user->canAccessAdmin()
         ? \App\Models\AlimtalkLog::query()->needsAttention()->count()
         : 0;
 
@@ -379,12 +380,12 @@
                 ],
                 [
                     'label' => __('nav.menu.alimtalk_logs'),
-                    // 2026-07-28 (jin) — 알림톡 로그는 시스템관리자 전용 (카탈로그와 동일 게이트).
-                    'href' => $user->isSuperAdmin() && \Illuminate\Support\Facades\Route::has('admin.alimtalk-logs.index')
+                    // 2026-12-03 (jin) — 알림톡 로그는 업무관리자 이상(구: 시스템관리자 전용). 알림톡 안내는 그대로 시스템관리자만.
+                    'href' => $user->canAccessAdmin() && \Illuminate\Support\Facades\Route::has('admin.alimtalk-logs.index')
                         ? route('admin.alimtalk-logs.index') : '#',
                     'icon' => 'bell',
                     'active' => request()->routeIs('admin.alimtalk-logs.*'),
-                    'show' => $user->isSuperAdmin(),
+                    'show' => $user->canAccessAdmin(),
                     'badge' => $alimtalkFailBadge > 0 ? $alimtalkFailBadge : null,
                 ],
                 [
