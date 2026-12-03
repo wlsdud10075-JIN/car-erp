@@ -191,10 +191,15 @@ class OpsSummary
         $unit = DB::table('vehicles')->whereNull('deleted_at')->where('currency', '!=', 'KRW')
             ->where('sale_price', '>', 0)->where('exchange_rate', '>', 0)->where('purchase_price', '>', 0)
             ->whereRaw('sale_price * exchange_rate > purchase_price * ?', [self::SALE_UNIT_RATIO])
-            ->orderByDesc('updated_at')->limit(50)->pluck('vehicle_number');
+            ->orderByDesc('updated_at')->limit(50)->get(['vehicle_number', 'updated_at']);
         if ($unit->isNotEmpty()) {
+            // 🆕 2026-12-03 (jin «추가된 표시가 없으니 보기 어렵다») — 어제 0시 뒤에 등록·수정된 차에 「새로」를 붙인다.
+            //    결과를 저장하지 않으므로 「어제 목록과 비교」가 아니라 수정 시각으로 본다(오입력은 등록·수정으로 생긴다).
+            $since = now()->subDay()->startOfDay()->toDateTimeString();   // DB 값(문자열)과 같은 모양으로 비교
+            $shown = $unit->take(5)->map(fn ($v) => $v->vehicle_number.($v->updated_at >= $since ? '(새로)' : ''))->implode(', ');
             $a[] = ['level' => 3, 'kind' => '판매가 단위 의심', 'count' => $unit->count(),
-                'text' => '외화 판매가×환율이 매입가의 '.self::SALE_UNIT_RATIO.'배 넘음 — '.$unit->take(5)->implode(', ')];
+                'text' => '외화 판매가×환율이 매입가의 '.self::SALE_UNIT_RATIO.'배 넘음 — '.$shown
+                    .($unit->count() > 5 ? ' 외 '.($unit->count() - 5).'대' : '')];
         }
 
         // ② 환율 범위 밖(CapitalStatusService 의 상식 범위와 같은 값)
@@ -213,7 +218,8 @@ class OpsSummary
                 $diff = (int) $last[0]->receivable_krw - (int) $last[1]->receivable_krw;
                 if (abs($diff) >= self::RECEIVABLE_JUMP_KRW) {
                     $a[] = ['level' => 3, 'kind' => '미수 하루 급변', 'count' => 1,
-                        'text' => $last[1]->snapshot_date.' → '.$last[0]->snapshot_date.' 미수 '.($diff > 0 ? '+' : '−').number_format(abs($diff) / 100_000_000, 1).'억 — 오입력·정정부터 확인'];
+                        'text' => $last[1]->snapshot_date.' → '.$last[0]->snapshot_date.' 미수 '.($diff > 0 ? '+' : '−').number_format(abs($diff) / 100_000_000, 1).'억 — 오입력·정정부터 확인'
+                            .($diff > 0 ? self::jumpSuspects((string) $last[1]->snapshot_date) : '')];
                 }
             }
         }
@@ -347,6 +353,28 @@ class OpsSummary
 
         return ['level' => 1, 'kind' => '알림톡 반복 실패', 'count' => count($lines),
             'text' => '최근 '.self::REPEAT_FAIL_WINDOW_DAYS.'일 날을 바꿔 계속 실패한 번호 — '.implode(' / ', array_column(array_slice($lines, 0, 4), 'text'))];
+    }
+
+    /**
+     * 미수가 **늘어난** 급변의 원인 후보 (jin 2026-12-03 «어떤 차량인지 정보가 없네?» — 12-02 실례: board 로 들어온
+     * 유로 차 한 대의 판매가에 원화 금액, heymanerp +71억 · ssancarerp +170억).
+     * 앞 스냅샷 날짜 뒤에 등록·수정된 차 가운데 원화 미수(캐시)가 1억 이상인 것을 큰 순으로 3대.
+     * 합계 스냅샷에는 차량이 없어 「이 차 때문」이라고 못 박지 못한다 — 후보다. 줄어든 급변(정정·입금)에는 붙이지 않는다.
+     */
+    private static function jumpSuspects(string $sinceDate): string
+    {
+        $rows = DB::table('vehicles')->whereNull('deleted_at')
+            ->where('sale_unpaid_amount_krw_cache', '>=', 100_000_000)
+            ->where('updated_at', '>=', $sinceDate.' 00:00:00')
+            ->orderByDesc('sale_unpaid_amount_krw_cache')->limit(3)
+            ->get(['vehicle_number', 'sale_unpaid_amount_krw_cache']);
+        if ($rows->isEmpty()) {
+            return '';
+        }
+
+        return ' · 그 뒤 등록·수정된 큰 미수: '.$rows->map(
+            fn ($v) => $v->vehicle_number.' '.number_format($v->sale_unpaid_amount_krw_cache / 100_000_000, 1).'억'
+        )->implode(', ');
     }
 
     /** 「 — 12가3456, 34나5678 외 2대」 — 이상 줄에 붙이는 차량번호(최근 수정 순 5대까지). 쿼리는 vehicles 별칭 v. */
