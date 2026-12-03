@@ -1077,6 +1077,7 @@ return [
         'parse_btn' => '미리보기',
         'parse_empty' => '차량번호를 찾지 못했습니다. 차량번호가 포함된 줄을 붙여넣으세요.',
         'file_error' => '엑셀 파일을 읽지 못했습니다. .xlsx 형식인지 확인하세요.',
+        'header_not_found' => '명세서에서 「:plate」 · 「:amount」 머리글을 찾지 못했습니다. 거래처를 맞게 골랐는지, 업체 서식이 바뀌지 않았는지 확인하세요.',
         'apply_failed' => '일괄 기입 실패: :msg',
         'matched' => '매칭 :count대',
         'sum' => '합계 :amount원',

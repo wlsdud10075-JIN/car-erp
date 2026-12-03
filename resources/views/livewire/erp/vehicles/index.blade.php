@@ -917,12 +917,57 @@ new #[Layout('components.layouts.app')] class extends Component {
      */
     private function loadCostStatementSheet(): \PhpOffice\PhpSpreadsheet\Worksheet\Worksheet
     {
+        return $this->loadCostStatementBook()->getSheet(0);
+    }
+
+    /** 명세서 파일 전체(모든 시트)를 값만 읽는다 — 머리글로 시트를 찾는 서식(현대A1)용. */
+    private function loadCostStatementBook(): \PhpOffice\PhpSpreadsheet\Spreadsheet
+    {
         $path = $this->costImportFile->getRealPath();
         $reader = \PhpOffice\PhpSpreadsheet\IOFactory::createReaderForFile($path);
         $reader->setReadDataOnly(true);
         $reader->setReadEmptyCells(false);
 
-        return $reader->load($path)->getSheet(0);
+        return $reader->load($path);
+    }
+
+    /**
+     * 머리글로 시트 · 머리글 행 · 열을 찾는다 (2026-12-03 — 현대A1 11월분에서 열이 2개 늘어 L 이 공급가가 됐다).
+     *   앞 20행 안에서 「차량번호」 머리글과 금액 머리글이 **같은 줄에** 있는 첫 시트를 쓴다(요약 시트는 건너뛰고,
+     *   「통합」 뒤의 담당자별 시트는 읽지 않아 두 번 세지 않는다). 금액 머리글은 $headers['amount'] 의 앞 이름부터.
+     *   머리글은 공백 · 줄바꿈을 뺀 뒤 통째로 같아야 한다(「공급가」를 「합계」로 읽지 않게).
+     *
+     * @return array{0:\PhpOffice\PhpSpreadsheet\Worksheet\Worksheet,1:int,2:string,3:string}|null
+     */
+    private function locateStatementColumns(\PhpOffice\PhpSpreadsheet\Spreadsheet $book, array $headers): ?array
+    {
+        foreach ($book->getAllSheets() as $sheet) {
+            $lastCol = min(60, \PhpOffice\PhpSpreadsheet\Cell\Coordinate::columnIndexFromString($sheet->getHighestColumn()));
+            $lastRow = min(20, $sheet->getHighestRow());
+            for ($r = 1; $r <= $lastRow; $r++) {
+                $byName = [];
+                for ($c = 1; $c <= $lastCol; $c++) {
+                    $col = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($c);
+                    $name = preg_replace('/\s+/u', '', (string) $sheet->getCell($col.$r)->getCalculatedValue());
+                    if ($name !== '' && ! isset($byName[$name])) {
+                        $byName[$name] = $col;
+                    }
+                }
+                $plateCol = null;
+                foreach ($headers['plate'] as $name) {
+                    $plateCol ??= $byName[$name] ?? null;
+                }
+                $amountCol = null;
+                foreach ($headers['amount'] as $name) {
+                    $amountCol ??= $byName[$name] ?? null;
+                }
+                if ($plateCol !== null && $amountCol !== null) {
+                    return [$sheet, $r, $plateCol, $amountCol];
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -933,7 +978,21 @@ new #[Layout('components.layouts.app')] class extends Component {
     {
         $rows = [];
         try {
-            $sheet = $this->loadCostStatementSheet();
+            $book = $this->loadCostStatementBook();
+            $sheet = $book->getSheet(0);
+            if (isset($layout['headers'])) {
+                $found = $this->locateStatementColumns($book, $layout['headers']);
+                if ($found === null) {
+                    $this->dispatch('notify', message: __('vehicle.cost_import.header_not_found', [
+                        'plate' => implode(' / ', $layout['headers']['plate']),
+                        'amount' => implode(' / ', $layout['headers']['amount']),
+                    ]), type: 'error');
+
+                    return [];
+                }
+                [$sheet, $headerRow, $plateCol, $amountCol] = $found;
+                $layout = ['start' => $headerRow + 1, 'plate' => $plateCol, 'amount' => [$amountCol]] + $layout;
+            }
             $highest = $sheet->getHighestRow();
             for ($r = $layout['start']; $r <= $highest; $r++) {
                 // 차량번호 — 공백 제거 후 칸 안에서 번호 모양을 **찾아 꺼낸다**(합계행·빈행·헤더 skip).
@@ -944,7 +1003,7 @@ new #[Layout('components.layouts.app')] class extends Component {
                     continue;
                 }
                 $plate = $plateMatch[0];
-                // 금액 = 성분열 합(구천육 F+G, 현대A1 I+J) — 총액 정의를 코드에 명시, 계산엔진 의존 제거.
+                // 금액 = 성분열 합(구천육 F+G) — 총액 정의를 코드에 명시. 현대A1 은 머리글로 찾은 「청구금액」(없으면 「합계」) 한 열.
                 $amount = 0;
                 foreach ($layout['amount'] as $col) {
                     $amount += (int) str_replace(',', '', (string) $sheet->getCell($col.$r)->getCalculatedValue());
