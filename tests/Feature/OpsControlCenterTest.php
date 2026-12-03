@@ -258,6 +258,53 @@ class OpsControlCenterTest extends TestCase
         $this->assertStringNotContainsString('01버3412', collect(OpsSummary::anomalies())->firstWhere('kind', '미수 하루 급변')['text']);
     }
 
+    /** 📊 jin 2026-12-03 «알림톡 얼마나 보내는지 회사별 숫자를» — 7일 날짜별(없는 날 0) · 오늘 많이 나간 알림(후속본은 원래 이름으로 합침) · 보낸 것만 센다. */
+    public function test_links_carry_alimtalk_volume_by_day_and_top_templates(): void
+    {
+        $log = fn (string $code, $at, string $status = 'sent') => DB::table('alimtalk_logs')->insert([
+            'template_code' => $code, 'phone' => '01000000000', 'message' => 'm', 'status' => $status, 'created_at' => $at, 'updated_at' => $at]);
+        foreach (range(1, 5) as $i) {
+            $log('erp_board_request', now());
+        }
+        $log('erp_purchase_paid_v2', now());
+        $log('erp_purchase_paid_v3', now());
+        $log('erp_board_request', now(), 'skipped');   // 안 나간 것은 안 센다
+        $log('erp_board_request', now()->subDays(2));
+        $log('erp_board_request', now()->subDays(9));  // 7일 밖
+
+        $links = OpsSummary::links();
+        $this->assertCount(7, $links['alimtalk_days']);
+        $this->assertSame(now()->toDateString(), $links['alimtalk_days'][6]['date']);
+        $this->assertSame([0, 0, 0, 0, 1, 0, 7], array_column($links['alimtalk_days'], 'count'));
+        $this->assertSame(7, $links['alimtalk_sent_today']);
+        $this->assertSame(5, $links['alimtalk_top_today'][0]['count']);
+        $this->assertSame(2, $links['alimtalk_top_today'][1]['count'], '입금완료 v2 · v3 은 한 이름으로 합친다');
+        $this->assertCount(2, $links['alimtalk_top_today']);
+    }
+
+    /** ⑪ 알림톡 급증 — 오늘이 최근 평일 평균의 1.5배를 넘고 50건도 넘을 때만. 평소 수준이거나 적은 회사는 조용하다. */
+    public function test_alimtalk_surge_is_flagged_only_when_today_is_well_above_recent_weekdays(): void
+    {
+        $fill = function (int $n, $at): void {
+            DB::table('alimtalk_logs')->insert(array_map(fn () => ['template_code' => 'erp_board_request', 'phone' => '01000000000',
+                'message' => 'm', 'status' => 'sent', 'created_at' => $at, 'updated_at' => $at], range(1, $n)));
+        };
+        $weekdays = collect(range(1, 14))->map(fn ($i) => now()->subDays($i))->filter->isWeekday()->take(4);
+        $weekdays->each(fn ($d) => $fill(40, $d));
+        $surge = fn () => collect(OpsSummary::anomalies())->firstWhere('kind', '알림톡 급증');
+
+        $fill(45, now());
+        $this->assertNull($surge(), '50건 미만이면 배수와 무관하게 조용하다');
+        $fill(10, now());   // 오늘 55 — 평균 40 의 1.375배
+        $this->assertNull($surge(), '1.5배를 안 넘으면 조용하다');
+        $fill(30, now());   // 오늘 85 — 2.1배
+        $hit = $surge();
+        $this->assertSame(2, $hit['level']);
+        $this->assertSame(85, $hit['count']);
+        $this->assertStringContainsString('평균 40건의 2.1배', $hit['text']);
+        $this->assertStringContainsString('board 요청접수 85', $hit['text']);
+    }
+
     public function test_hub_survives_dead_and_unconnected_sites(): void
     {
         Http::fake([

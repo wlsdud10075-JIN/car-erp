@@ -314,6 +314,26 @@ new #[Layout('components.layouts.app')] class extends Component
                                         @if(($d['links'] ?? []) !== [])
                                             <span style="color: #c9dcee">알림톡 오늘 {{ $d['links']['alimtalk_sent_today'] ?? '—' }}건 · 확인 필요 {{ $d['links']['alimtalk_failed_today'] ?? '—' }} · Claude 오늘 {{ isset($d['links']['claude_cost_today_krw']) ? number_format($d['links']['claude_cost_today_krw']).'원' : '—' }}</span>
                                         @endif
+                                        {{-- 📊 알림톡 발송량(jin 2026-12-03) — 7일 날짜별 + 오늘 많이 나간 알림. 옛 서버는 키가 없어 안 그린다. --}}
+                                        @if(($d['links']['alimtalk_days'] ?? []) !== [])
+                                            @php($alDays = (array) $d['links']['alimtalk_days'])
+                                            @php($alMax = max(1, max(array_column($alDays, 'count'))))
+                                            @php($alDow = ['일', '월', '화', '수', '목', '금', '토'])
+                                            <span data-alimtalk-days style="display: flex; align-items: flex-end; gap: 6px; padding-top: 4px">
+                                                <span style="color: #9cc3e0; align-self: center">알림톡 7일</span>
+                                                @foreach($alDays as $i => $ad)
+                                                    @php($isToday = $i === count($alDays) - 1)
+                                                    <span title="{{ $ad['date'] }}" style="display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 30px">
+                                                        <span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: {{ $isToday ? '#e8f4ff' : '#c9dcee' }}">{{ number_format($ad['count']) }}</span>
+                                                        <span style="width: 18px; height: {{ max(2, (int) round($ad['count'] / $alMax * 26)) }}px; border-radius: 3px 3px 0 0; background: {{ $isToday ? '#7fe7ff' : '#3d5a7a' }}"></span>
+                                                        <span style="font-size: 10px; color: {{ $isToday ? '#7fe7ff' : '#7d8aa3' }}">{{ $isToday ? '오늘' : $alDow[\Carbon\Carbon::parse($ad['date'])->dayOfWeek] }}</span>
+                                                    </span>
+                                                @endforeach
+                                            </span>
+                                            @if(($d['links']['alimtalk_top_today'] ?? []) !== [])
+                                                <span data-alimtalk-top style="color: #c9dcee">오늘 많이 나간 알림 — {{ collect($d['links']['alimtalk_top_today'])->map(fn ($t) => $t['name'].' '.number_format($t['count']))->implode(' · ') }}</span>
+                                            @endif
+                                        @endif
                                         @foreach((array) ($d['health'] ?? []) as $h)
                                             <span style="color: {{ ($h['ok'] ?? true) ? '#9cc3e0' : '#ffcf86' }}">{{ ($h['ok'] ?? true) ? '✓' : '✗' }} {{ __('health.item.'.$h['key']) !== 'health.item.'.$h['key'] ? __('health.item.'.$h['key']) : $h['key'] }} — {{ $h['detail'] }}</span>
                                         @endforeach
