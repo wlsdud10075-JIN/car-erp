@@ -29,8 +29,8 @@
 | `admin-dashboard` | `canViewAdminDashboard` | 없음(**업무관리자도 불가**) | `/admin/dashboard` |
 | `manage-users` | `canManageUsers` | 관리 | `/admin/users` |
 | `operation-logs` | `canViewOperationLogs` | 관리 | 문서접근로그·감사로그·메일발송로그 |
-| `super-admin` | `isSuperAdmin` | 없음 | 기능설정·알림톡 로그·알림톡 안내·관제센터 |
-| `admin` | `canAccessAdmin` | 없음 | 차량 적재 빈 양식 다운로드 **하나뿐** |
+| `super-admin` | `isSuperAdmin` | 없음 | 기능설정·알림톡 안내·관제센터 |
+| `admin` | `canAccessAdmin` | 없음 | 차량 적재 빈 양식 다운로드 · **알림톡 로그**(2026-12-03 — 구: 시스템관리자 전용. 확인 처리도 같은 범위, 알림 **본문은 시스템관리자에게만** 보인다 — 대표용 자금보고·월결산 본문이 로그에 남아서) |
 | `clearance` | `canAccessClearance` | 수출통관·관리 | **물린 라우트 없음**(alias 만 등록) |
 
 - 위 메서드는 전부 super·admin·manager 를 먼저 통과시킨다(`admin-dashboard`·`super-admin` 제외).
