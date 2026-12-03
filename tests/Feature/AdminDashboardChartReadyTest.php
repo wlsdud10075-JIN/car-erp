@@ -32,4 +32,23 @@ class AdminDashboardChartReadyTest extends TestCase
         $this->assertSame(0, $direct, 'renderCharts 를 whenChartReady 없이 직접 부르는 곳이 있다');
         $this->assertGreaterThanOrEqual(4, preg_match_all('/whenChartReady\(\(\) => this\.renderCharts\(\)\)/', $blade));
     }
+
+    /**
+     * 🐛 jin 2026-12-03 «전월 누르면 위젯 설정이 뜨고 화면이 멈춘다 — 새로고침하면 정상».
+     * 다른 메뉴에 갔다가 돌아오면(wire:navigate) 본문 스크립트가 다시 실행된다. 맨 위 `const`·`let`·`class` 는 두 번째 실행에서
+     * 「이미 선언됨」 오류로 스크립트 전체를 죽이고, 옛 adminDashboard 가 남아 x-data 가 비어 위젯 설정 패널이 화면을 덮었다.
+     * 브라우저로 재현 · 확인함(로컬). 여기서는 그 모양이 다시 들어오지 않게 소스를 지킨다.
+     */
+    public function test_inline_script_survives_being_run_twice(): void
+    {
+        $src = file_get_contents(resource_path('views/livewire/admin/dashboard.blade.php'));
+        $start = strpos($src, 'chart.umd.min.js');
+        $this->assertNotFalse($start);
+        $open = strpos($src, '<script>', $start);
+        $script = substr($src, $open, strpos($src, '</script>', $open) - $open);
+
+        $this->assertStringContainsString('function adminDashboard()', $script);
+        // 스크립트 맨 위(들여쓰기 8칸) 선언만 본다 — 함수 안의 const 는 실행마다 새 범위라 괜찮다.
+        $this->assertSame(0, preg_match('/^ {8}(const|let|class)\s/m', $script), '맨 위 선언은 var · function 만 — const/let/class 는 다시 실행될 때 스크립트를 죽인다');
+    }
 }
