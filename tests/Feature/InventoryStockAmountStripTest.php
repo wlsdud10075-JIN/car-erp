@@ -170,4 +170,33 @@ class InventoryStockAmountStripTest extends TestCase
         $this->assertStringContainsString('shrink-0 whitespace-nowrap rounded-md', $strip);
         $this->assertStringNotContainsString('rounded-full', $strip);
     }
+
+    /**
+     * 🔒 영업 계정은 금액 카드 · 담당자 칩도 본인 몫만 본다 (jin 2026-12-03 «지금 고쳐줘»).
+     * 구: 목록은 본인 차만인데 위쪽 카드와 칩은 회사 전체였다(관리 계정만 좁혀져 있었다).
+     */
+    public function test_sales_role_sees_only_their_own_amounts_and_chips(): void
+    {
+        $mine = Salesman::create(['name' => '본인영업', 'email' => 'me@ex.com', 'is_active' => true, 'settlement_type' => 'ratio', 'settlement_ratio' => 50]);
+        $other = Salesman::create(['name' => '다른영업', 'email' => 'other@ex.com', 'is_active' => true, 'settlement_type' => 'ratio', 'settlement_ratio' => 50]);
+        $user = User::factory()->create(['permission' => 'user', 'role' => '영업', 'email_verified_at' => now()]);
+        $mine->update(['user_id' => $user->id]);
+
+        $stock = function (?int $salesmanId, int $price, string $no) {
+            $v = Vehicle::create(['vehicle_number' => $no, 'sales_channel' => 'export', 'salesman_id' => $salesmanId, 'purchase_price' => $price, 'currency' => 'KRW', 'exchange_rate' => 1]);
+            PurchaseBalancePayment::create(['vehicle_id' => $v->id, 'type' => 'balance', 'amount' => $price, 'payment_date' => now()->subDay()->toDateString(), 'confirmed_at' => now()->subDay()]);
+            $v->refresh()->refreshCaches();
+        };
+        $stock($mine->id, 10_000_000, 'INV-MINE');
+        $stock($other->id, 70_000_000, 'INV-OTHER');
+        $stock(null, 30_000_000, 'INV-NONE');
+
+        $c = Volt::actingAs($user)->test('erp.inventory.index');
+        $by = $c->instance()->stockBySalesman;
+
+        $this->assertEquals([$mine->id], array_keys($by['all']), '다른 영업 · 미배정 차는 합계에 없다');
+        $this->assertSame(10_000_000, $by['all'][(string) $mine->id]['amount']);
+        $this->assertSame([$mine->id], $c->instance()->salesmen->pluck('id')->all(), '담당자 고르는 칸에도 본인만');
+        $c->assertDontSee('다른영업');
+    }
 }

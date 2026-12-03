@@ -248,6 +248,9 @@ new #[Layout('components.layouts.app')] class extends Component
         $user = auth()->user();
         if ($user && ! $user->isAdmin() && ! $user->isManager() && $user->role === '관리') {
             $q->whereIn('id', $user->getSubordinateSalesmanIds());
+        } elseif ($user && ! $user->isAdmin() && ! $user->isManager() && $user->role === '영업') {
+            // 영업은 본인만 (2026-12-03 — 목록은 본인 차만인데 고르는 칸에는 전 영업 이름이 나왔다)
+            $q->where('id', $user->ownSalesmanScopeId());
         }
 
         return $q->get();
@@ -280,6 +283,10 @@ new #[Layout('components.layouts.app')] class extends Component
     public function consignees()
     {
         if ($this->buyerFilter === '') {
+            return collect();
+        }
+        // 볼 수 있는 바이어의 컨사이니만 (2026-12-03) — 주소에 남의 바이어 번호를 넣어도 이름이 안 나오게.
+        if (! $this->buyers->contains('id', (int) $this->buyerFilter)) {
             return collect();
         }
 
@@ -318,6 +325,10 @@ new #[Layout('components.layouts.app')] class extends Component
         $group = function ($q) use ($user) {
             if ($user && ! $user->isAdmin() && ! $user->isManager() && $user->role === '관리') {
                 $q->whereIn('salesman_id', $user->getSubordinateSalesmanIds());
+            } elseif ($user && ! $user->isAdmin() && ! $user->isManager() && $user->role === '영업') {
+                // 🔒 2026-12-03 (jin «지금 고쳐줘») — 영업은 본인 몫만. 구: 분기가 없어 금액 카드 4장 · 담당자 칩 · 미배정 띠가
+                //    회사 전체로 나왔다(목록 · 탭 건수는 본인 차만이라 화면 안에서 숫자가 어긋났다). 범위 = 목록과 같은 식.
+                $q->where('salesman_id', $user->ownSalesmanScopeId());
             }
 
             return $q->selectRaw('salesman_id, COUNT(*) as cnt, COALESCE(SUM(purchase_price), 0) as amount')
