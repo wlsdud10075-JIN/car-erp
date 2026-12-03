@@ -1917,8 +1917,13 @@ new #[Layout('components.layouts.app')] class extends Component
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
     <script>
         // 차트 금액 축약 포맷 — 로케일별 (ko: 억/만 / en: K/M/B). krw 헬퍼·formatKrw 와 동일 규칙.
-        const krwLocale = '{{ app()->getLocale() }}';
-        const axisKrwFmt = krwLocale === 'en'
+        // 🐛 2026-12-03 (jin «전월 누르면 위젯 설정이 뜨고 화면이 멈춘다 — 새로고침하면 정상») — 이 스크립트는 **다시 실행돼도 안전해야 한다.**
+        //    다른 메뉴에 갔다가 돌아오면(wire:navigate) 본문 스크립트가 한 번 더 실행되는데, 맨 위 `const` 는 두 번째에
+        //    「이미 선언됨」 오류로 스크립트 전체를 죽인다 → 옛 adminDashboard(옛 컴포넌트 id 가 박힘)가 남아 x-data 가 빈 채로 뜨고,
+        //    첫 서버 요청 뒤 위젯 설정 패널의 숨김이 풀려 화면을 덮는다(닫히지도 않는다). 그래서 맨 위 선언은 `var` 만 쓴다.
+        //    가드 = AdminDashboardChartReadyTest::test_inline_script_survives_being_run_twice.
+        var krwLocale = '{{ app()->getLocale() }}';
+        var axisKrwFmt = krwLocale === 'en'
             ? (v) => v >= 1e9 ? (v / 1e9).toFixed(1).replace(/\.0$/, '') + 'B' : v >= 1e6 ? (v / 1e6).toFixed(1).replace(/\.0$/, '') + 'M' : v >= 1e3 ? Math.round(v / 1e3).toLocaleString() + 'K' : Math.round(v).toLocaleString()
             : (v) => v >= 1e8 ? (v / 1e8).toFixed(1) + '억' : Math.round(v / 1e4).toLocaleString() + '만';
 
