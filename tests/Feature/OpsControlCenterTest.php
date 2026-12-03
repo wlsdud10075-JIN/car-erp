@@ -215,6 +215,49 @@ class OpsControlCenterTest extends TestCase
         $this->assertStringContainsString('63부3056', $hit['text']);
     }
 
+    /** 🆕 jin 2026-12-03 «추가된 표시가 없으니 보기 어렵다» — 어제 0시 뒤에 등록·수정된 차에만 「(새로)」, 5대를 넘으면 「외 N대」. */
+    public function test_unit_error_line_marks_recent_cars_and_counts_the_rest(): void
+    {
+        $base = ['sales_channel' => 'export', 'currency' => 'EUR', 'exchange_rate' => 1426, 'sale_price' => 5_000_000,
+            'sale_date' => '2026-11-09', 'buyer_undecided' => true, 'purchase_price' => 5_000_000];
+        foreach (['옛차1', '옛차2', '옛차3', '옛차4', '옛차5'] as $i => $no) {
+            $id = Vehicle::create(['vehicle_number' => $no] + $base)->id;
+            DB::table('vehicles')->where('id', $id)->update(['updated_at' => now()->subDays(20 + $i)]);
+        }
+        Vehicle::create(['vehicle_number' => '01버3412'] + $base);
+
+        $hit = collect(OpsSummary::anomalies())->firstWhere('kind', '판매가 단위 의심');
+        $this->assertSame(6, $hit['count']);
+        $this->assertStringContainsString('01버3412(새로)', $hit['text']);
+        $this->assertStringNotContainsString('옛차1(새로)', $hit['text'], '오래 그대로인 차에는 안 붙는다');
+        $this->assertStringContainsString('외 1대', $hit['text']);
+    }
+
+    /** 🔎 jin 2026-12-03 «어떤 차량인지 정보가 없네?» — 미수가 늘어난 급변에는 그 뒤 등록·수정된 큰 미수 차를 후보로 싣는다. */
+    public function test_receivable_jump_names_the_recently_changed_big_cars(): void
+    {
+        DB::table('cash_snapshots')->insert([
+            ['snapshot_date' => now()->subDay()->toDateString(), 'receivable_krw' => 1_100_000_000, 'created_at' => now(), 'updated_at' => now()],
+            ['snapshot_date' => now()->toDateString(), 'receivable_krw' => 8_200_000_000, 'created_at' => now(), 'updated_at' => now()],
+        ]);
+        $mk = fn (string $no, int $krw, $updated) => DB::table('vehicles')->where('id', Vehicle::create(['vehicle_number' => $no, 'sales_channel' => 'export'])->id)
+            ->update(['sale_unpaid_amount_krw_cache' => $krw, 'updated_at' => $updated]);
+        $mk('01버3412', 7_130_000_000, now());
+        $mk('옛큰미수', 9_000_000_000, now()->subDays(30));   // 크지만 오래 그대로 — 급변의 원인이 아니다
+        $mk('작은미수', 30_000_000, now());                    // 방금 바뀌었지만 1억 미만
+
+        $text = collect(OpsSummary::anomalies())->firstWhere('kind', '미수 하루 급변')['text'];
+        $this->assertStringContainsString('+71.0억', $text);
+        $this->assertStringContainsString('01버3412 71.3억', $text);
+        $this->assertStringNotContainsString('옛큰미수', $text);
+        $this->assertStringNotContainsString('작은미수', $text);
+
+        // 줄어든 급변(정정·입금)에는 후보를 붙이지 않는다
+        DB::table('cash_snapshots')->where('snapshot_date', now()->toDateString())->update(['receivable_krw' => 100_000_000]);
+        DB::table('cash_snapshots')->where('snapshot_date', now()->subDay()->toDateString())->update(['receivable_krw' => 8_200_000_000]);
+        $this->assertStringNotContainsString('01버3412', collect(OpsSummary::anomalies())->firstWhere('kind', '미수 하루 급변')['text']);
+    }
+
     public function test_hub_survives_dead_and_unconnected_sites(): void
     {
         Http::fake([
