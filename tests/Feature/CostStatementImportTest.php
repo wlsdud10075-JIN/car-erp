@@ -222,6 +222,78 @@ class CostStatementImportTest extends TestCase
         $this->assertCount(3, $c->get('costImportParsed')['matched'], '합계 줄·숫자에 붙은 가짜 번호 없음');
     }
 
+    /** 시트 여러 장짜리 xlsx 업로드 헬퍼 — [시트 이름 => 줄 배열]. */
+    private function uploadXlsxSheets(array $sheets): UploadedFile
+    {
+        $ss = new Spreadsheet;
+        $ss->removeSheetByIndex(0);
+        foreach ($sheets as $title => $rows) {
+            $ws = $ss->createSheet();
+            $ws->setTitle($title);
+            $ws->fromArray($rows, null, 'A1');
+        }
+        Storage::fake('livewire-tmp');
+        $path = tempnam(sys_get_temp_dir(), 'stmt').'.xlsx';
+        (new Xlsx($ss))->save($path);
+        $file = UploadedFile::fake()->createWithContent('stmt.xlsx', file_get_contents($path));
+        @unlink($path);
+
+        return $file;
+    }
+
+    /**
+     * 현대A1 11월분 서식(2026-12-03) — 실비가 3칸으로 나뉘어 열이 2개 늘었다(L 공급가 · M 부가세 · N 청구금액).
+     * 열 위치가 아니라 머리글 「차량번호」·「청구금액」으로 찾는다. 시트가 여러 장이면 그 머리글이 있는 첫 시트(통합)만 —
+     * 「요약」은 건너뛰고 담당자별 시트는 두 번 세지 않는다. 머리글 안의 공백·줄바꿈은 무시.
+     */
+    public function test_hyundai_a1_finds_the_billed_amount_column_by_header_when_columns_are_inserted(): void
+    {
+        $this->actingAs($this->admin());
+        $this->makeVehicle('168소6394');
+        $this->makeVehicle('35보9567');
+
+        $head = ['NO', '접수일시', '고객명', '출발지', '도착지', '차량번호', '적요', '계약탁송료',
+            '실비  (경유요금, 담당자요청요금)', '실비       (대기요금)', "실비\n(주유비등)", '공급가', '부가세', '청구 금액'];
+        $r1 = [1, '2026-11-03', '싼카1', '인천', '시흥', '168소6394', '', 30000, 0, 0, 0, 30000, 3000, 33000];
+        $r2 = [2, '2026-11-04', '싼카2', '서울', '시흥', '35보9567', '주유', 48000, 0, 0, 15000, 63000, 6300, 69300];
+        $total = ['', '', '', '', '', '', '', 78000, 0, 0, 15000, 93000, 9300, 102300];
+
+        $c = Volt::test('erp.vehicles.index')
+            ->call('openCostImport')
+            ->set('costImportColumn', 'cost_towing')
+            ->set('costImportCompany', 'hyundai_a1')
+            ->set('costImportFile', $this->uploadXlsxSheets([
+                '요약' => [['구분', '건수', '청구금액'], ['싼카1', 1, 33000], ['싼카2', 1, 69300]],
+                '통합' => [$head, $r1, $r2, $total],
+                '싼카1' => [$head, $r1],
+                '싼카2' => [$head, $r2],
+            ]));
+
+        $amounts = collect($c->get('costImportParsed')['matched'])->pluck('amount', 'number');
+        $this->assertSame(33000, (int) $amounts['168소6394'], '청구금액(부가세 포함) — L 공급가 30,000 이 아니다 · 담당자 시트를 또 세지 않는다');
+        $this->assertSame(69300, (int) $amounts['35보9567']);
+        $this->assertCount(2, $c->get('costImportParsed')['matched']);
+    }
+
+    /** 머리글을 못 찾으면 좌표로 추측하지 않는다 — 0건 + 안내. */
+    public function test_hyundai_a1_reads_nothing_when_the_headers_are_missing(): void
+    {
+        $this->actingAs($this->admin());
+        $this->makeVehicle('168소6394');
+
+        $c = Volt::test('erp.vehicles.index')
+            ->call('openCostImport')
+            ->set('costImportColumn', 'cost_towing')
+            ->set('costImportCompany', 'hyundai_a1')
+            ->set('costImportFile', $this->uploadXlsx([
+                ['순번', '접수일', '접수자', '출발지', '도착지', '번호판', '비고', '탁송료', '실비', '공급가', 'VAT', '총액'],
+                [1, '2026-11-03', '싼카1', '인천', '시흥', '168소6394', '', 30000, 0, 30000, 3000, 33000],
+            ]));
+
+        $this->assertCount(0, $c->get('costImportParsed')['matched'] ?? []);
+        $c->assertDispatched('notify', type: 'error');
+    }
+
     /** 좌표 파서 회사는 붙여넣기 금지(422) — 셀 위치 고정이라 xlsx 전용. */
     public function test_coordinate_company_rejects_paste(): void
     {

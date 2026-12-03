@@ -1055,6 +1055,7 @@ return [
         'parse_btn' => 'Preview',
         'parse_empty' => 'No vehicle number found. Paste lines that include a vehicle number.',
         'file_error' => 'Could not read the Excel file. Make sure it is .xlsx.',
+        'header_not_found' => 'Could not find the ":plate" and ":amount" headers in the statement. Check that the vendor is right and the layout has not changed.',
         'apply_failed' => 'Bulk entry failed: :msg',
         'matched' => ':count matched',
         'sum' => 'total ₩:amount',
