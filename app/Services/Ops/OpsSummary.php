@@ -33,6 +33,11 @@ class OpsSummary
     /** 차종 빈 칸 — 등록 후 이 일수가 지나도 비어 있을 때만 알린다 */
     public const EMPTY_MODEL_DAYS = 15;
 
+    /** 알림톡 급증 — 오늘 보낸 건수가 최근 평일 평균의 이 배수를 넘고, 아래 건수도 넘을 때만 알린다(12-03 실례: ssancarerp board 요청 한 통이 9명에게 — 하루 483건) */
+    public const ALIMTALK_SURGE_RATIO = 1.5;
+
+    public const ALIMTALK_SURGE_MIN = 50;
+
     /** 미수 스냅샷 하루 변동 임계(원) — 11-09 실례 +211억 */
     public const RECEIVABLE_JUMP_KRW = 2_000_000_000;
 
@@ -166,6 +171,9 @@ class OpsSummary
             //   점검줄(SystemHealthReport alimtalk_failed)과 같은 scope 라 두 숫자가 같이 움직인다. 키 이름은 3사 응답 호환으로 그대로.
             'alimtalk_failed_today' => AlimtalkLog::needsAttention()->count(),
             'alimtalk_sent_today' => AlimtalkLog::whereDate('created_at', $today)->where('status', 'sent')->count(),
+            // 📊 2026-12-03 (jin «알림톡 얼마나 보내는지 회사별 숫자를 볼 수 있게») — 선택 키(옛 서버는 안 보낸다, 허브는 없으면 안 그린다).
+            'alimtalk_days' => self::alimtalkDays(),
+            'alimtalk_top_today' => self::alimtalkTopToday(),
             'claude_cost_today_krw' => Schema::hasTable('kakao_reads') ? round((float) KakaoRead::whereDate('created_at', $today)->sum('cost_krw')) : null,
             'keys' => [
                 'anthropic' => (string) config('services.anthropic.key') !== '',
@@ -275,6 +283,11 @@ class OpsSummary
         if ($alimtalkLine !== null) {
             $a[] = $alimtalkLine;
         }
+        // ⑪ 알림톡 급증 — 오늘 보낸 건수가 평소 평일보다 눈에 띄게 많을 때(jin 12-03)
+        $surge = self::alimtalkSurge();
+        if ($surge !== null) {
+            $a[] = $surge;
+        }
         // ⑩ 같은 번호 반복 실패 — 날을 바꿔 계속 실패하는 번호(11-13 끝자리 7973 K101). 번호는 끝 4자리만.
         $repeat = self::alimtalkRepeatFailures();
         if ($repeat !== null) {
@@ -329,6 +342,61 @@ class OpsSummary
         $text = $groups->take(5)->map(fn ($n, $k) => $k.' '.$n.'건')->implode(' · ').($groups->count() > 5 ? ' 외 '.($groups->count() - 5).'가지' : '');
 
         return ['level' => 2, 'kind' => '알림톡 실패', 'count' => $rows->count(), 'text' => $text.' — 알림톡 로그에서 확인하면 0 이 된다'];
+    }
+
+    /**
+     * 날짜별 보낸 건수(status=sent) — 오늘 포함 $days 일, 오래된 날부터. 보낸 것이 없는 날은 0.
+     *
+     * @return list<array{date:string, count:int}>
+     */
+    public static function alimtalkDays(int $days = 7): array
+    {
+        $from = now()->subDays($days - 1)->startOfDay();
+        $byDay = AlimtalkLog::where('status', 'sent')->where('created_at', '>=', $from)
+            ->selectRaw('date(created_at) d, count(*) c')->groupBy('d')->pluck('c', 'd');
+        $out = [];
+        for ($i = 0; $i < $days; $i++) {
+            $d = $from->copy()->addDays($i)->toDateString();
+            $out[] = ['date' => $d, 'count' => (int) ($byDay[$d] ?? 0)];
+        }
+
+        return $out;
+    }
+
+    /**
+     * 오늘 많이 나간 알림 — 이름 · 건수, 많은 순 $take 종(후속본 _v2 · _v3 은 원래 이름으로 합친다).
+     *
+     * @return list<array{name:string, count:int}>
+     */
+    public static function alimtalkTopToday(int $take = 5): array
+    {
+        return AlimtalkLog::where('status', 'sent')->whereDate('created_at', now()->toDateString())
+            ->selectRaw('template_code, count(*) c')->groupBy('template_code')->pluck('c', 'template_code')
+            ->groupBy(fn ($c, $code) => self::templateName(AlimtalkTemplates::baseCode((string) $code)), true)->map->sum()
+            ->sortDesc()->take($take)
+            ->map(fn ($c, $name) => ['name' => (string) $name, 'count' => (int) $c])->values()->all();
+    }
+
+    /** ⑪ — 「오늘 483건 — 최근 평일 평균 250건의 1.9배 · board 요청접수 367 · 입금완료 40」. 평일 3일 이상의 기록이 있어야 판단한다. */
+    private static function alimtalkSurge(): ?array
+    {
+        $days = collect(self::alimtalkDays(15));
+        $today = (int) $days->last()['count'];
+        if ($today < self::ALIMTALK_SURGE_MIN) {
+            return null;
+        }
+        $base = $days->slice(0, -1)->filter(fn ($d) => $d['count'] > 0 && Carbon::parse($d['date'])->isWeekday());
+        if ($base->count() < 3) {
+            return null;
+        }
+        $avg = $base->avg('count');
+        if ($today <= $avg * self::ALIMTALK_SURGE_RATIO) {
+            return null;
+        }
+        $top = collect(self::alimtalkTopToday(3))->map(fn ($t) => $t['name'].' '.$t['count'])->implode(' · ');
+
+        return ['level' => 2, 'kind' => '알림톡 급증', 'count' => $today,
+            'text' => '오늘 '.number_format($today).'건 — 최근 평일 평균 '.number_format($avg).'건의 '.number_format($today / $avg, 1).'배 · '.$top];
     }
 
     /** ⑩ — 「끝자리 7973 · 2일 실패 K101(그 번호로 카톡 수신 불가) — 선적임박미수」 */
