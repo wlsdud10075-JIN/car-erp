@@ -701,7 +701,7 @@ class AlimtalkRecipients
     private static function groupQuery(string $group)
     {
         $query = match ($group) {
-            'admin' => User::query()->where('permission', 'admin'),
+            'admin' => User::query()->where('permission', 'admin')->where('is_viewer', false),   // 👁️ 뷰어(읽기 전용)는 대표 알림을 받지 않는다
             'manager' => User::query()->where('permission', 'manager'),
             'super' => User::query()->where('permission', 'super'),
             '관리' => User::query()->where('permission', 'user')->where('role', '관리'),
@@ -827,7 +827,7 @@ class AlimtalkRecipients
     public static function admins(): array
     {
         return self::override('admin') ?? self::phones(
-            User::query()->where('permission', 'admin')
+            User::query()->where('permission', 'admin')->where('is_viewer', false)
         );
     }
 

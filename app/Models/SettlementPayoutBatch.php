@@ -220,7 +220,7 @@ class SettlementPayoutBatch extends Model
      */
     public static function approvalLineOptions(): array
     {
-        $users = User::query()->where('permission', 'admin')->whereIn('approval_title', User::APPROVAL_TITLES)->orderBy('name')->get();
+        $users = User::query()->where('permission', 'admin')->where('is_viewer', false)->whereIn('approval_title', User::APPROVAL_TITLES)->orderBy('name')->get();
         $out = [];
         foreach (User::APPROVAL_TITLES as $title) {
             $picked = $users->where('approval_title', $title)->values();
@@ -1203,6 +1203,9 @@ class SettlementPayoutBatch extends Model
         }
         if ($u->isSuperAdmin()) {
             return true;
+        }
+        if ($u->isViewer()) {
+            return false;   // 👁️ 뷰어(읽기 전용)는 결재하지 못한다
         }
         if ($this->isStepsMode()) {
             return (int) ($this->currentStep()?->approver_user_id ?? 0) === (int) $u->id;

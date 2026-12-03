@@ -7,6 +7,7 @@ use App\Models\AlimtalkLog;
 use App\Support\AlimtalkConfig;
 use App\Support\AlimtalkTemplates;
 use App\Support\AlimtalkTestVars;
+use App\Support\ViewerGuard;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Support\Facades\Cache;
@@ -75,6 +76,8 @@ class BizmAlimtalkService
      */
     public function send(string $code, string $phone, array $vars = [], array $context = [], array $buttons = []): AlimtalkLog
     {
+        ViewerGuard::deny();   // 👁️ 뷰어(읽기 전용)는 알림톡을 보내지 못한다 — 로그가 쓰이기 전에 실제 발송이 먼저 나간다
+
         $phone = $this->normalizePhone($phone);
 
         // 🚨 로컬 테스트 안전장치 (jin 2026-07-10) — local 환경에서 ALIMTALK_TEST_PHONE 설정 시 모든

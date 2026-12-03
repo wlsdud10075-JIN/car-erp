@@ -3,6 +3,7 @@
 use App\Http\Middleware\AdminDashboardMiddleware;
 use App\Http\Middleware\AdminMiddleware;
 use App\Http\Middleware\ApproveMiddleware;
+use App\Http\Middleware\BlockViewerRequests;
 use App\Http\Middleware\ClearanceMiddleware;
 use App\Http\Middleware\ErpMiddleware;
 use App\Http\Middleware\ManageUsersMiddleware;
@@ -26,6 +27,9 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware) {
         // i18n Phase 0 — 모든 web 요청에서 사용자 언어 적용
         $middleware->web(append: [SetLocale::class]);
+        // 👁️ 뷰어(읽기 전용) 계정 — 파일 올리기 · 엑셀 내려받기처럼 DB 에 닿기 전에 끝나는 요청을 먼저 막는다(jin 2026-12-03).
+        //    로그인 사용자가 풀린 뒤에 돌아야 하므로 web 그룹 맨 끝(세션 시작 뒤)에 둔다.
+        $middleware->web(append: [BlockViewerRequests::class]);
 
         // 🍪 화면 표시 설정 2개는 **암호화하지 않는다** (jin 2026-09-21).
         //    veh_cols   = 차량목록에서 보이는 컬럼 키 목록

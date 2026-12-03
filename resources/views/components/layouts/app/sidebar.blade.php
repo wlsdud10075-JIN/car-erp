@@ -627,6 +627,12 @@
 
         {{-- Content --}}
         <main class="flex-1 overflow-auto bg-gray-50">
+            {{-- 👁️ 뷰어(읽기 전용) 계정 — 화면 위에 늘 보이는 띠 (jin 2026-12-03). 저장 · 삭제 · 발송 · 내려받기는 서버가 막는다. --}}
+            @if(auth()->user()?->isViewer())
+            <div class="border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-center text-xs font-medium text-amber-800" data-viewer-banner>
+                {{ __('common.viewer_badge') }} — {{ __('common.viewer_read_only') }}
+            </div>
+            @endif
             {{ $slot }}
         </main>
     </div>

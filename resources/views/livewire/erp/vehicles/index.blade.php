@@ -5042,6 +5042,13 @@ new #[Layout('components.layouts.app')] class extends Component {
 
             return;
         }
+        // 👁️ 뷰어(읽기 전용)는 잠금을 잡지 않는다 (2026-12-03) — 보기만 하는데 다른 사람에게 「편집 중」으로 떠서 저장을 막으면 안 된다.
+        if (auth()->user()?->isViewer()) {
+            $this->editLockedByOther = false;
+            $this->editLockOwnerName = '';
+
+            return;
+        }
         \Illuminate\Support\Facades\Cache::put(
             $this->editLockKey($id),
             ['user_id' => auth()->id(), 'name' => (string) auth()->user()->name],

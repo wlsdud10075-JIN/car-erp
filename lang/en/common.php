@@ -31,6 +31,8 @@ return [
     'unassigned' => 'Unassigned',
     'per_page' => ':count / page',
     'total' => ':count total',
+    'viewer_read_only' => 'Viewer (read-only) accounts cannot save, delete, send or download.',
+    'viewer_badge' => 'Viewer · read-only',
     'unsaved_title' => 'You have unsaved changes',
     'unsaved_body' => 'Closing without saving discards your changes.',
     'country_search_ph' => 'Search country (e.g. LTU, Germany)',

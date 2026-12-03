@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Services\Documents\DocValue;
+use App\Support\ViewerGuard;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -42,6 +43,8 @@ class NiceApiService
      */
     public function lookupVehicle(string $vehicleNumber, string $ownerName): ?array
     {
+        ViewerGuard::deny();   // 👁️ 뷰어(읽기 전용)는 NICE 조회(건당 과금 · 외부 요청)를 못 한다
+
         $vehicleNumber = trim($vehicleNumber);
         $ownerName = trim($ownerName);
 

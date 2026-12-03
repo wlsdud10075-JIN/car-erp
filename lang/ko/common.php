@@ -31,6 +31,8 @@ return [
     'unassigned' => '미배정',
     'per_page' => ':count개씩',
     'total' => '총 :count개',
+    'viewer_read_only' => '뷰어(읽기 전용) 계정은 저장 · 삭제 · 발송 · 내려받기를 할 수 없습니다.',
+    'viewer_badge' => '뷰어 · 읽기 전용',
     'unsaved_title' => '변경 사항이 있습니다',
     'unsaved_body' => '저장하지 않고 닫으면 변경 내용이 사라집니다.',
     'country_search_ph' => '국가 검색 (예: 리투, 독일, LTU)',

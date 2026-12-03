@@ -100,7 +100,18 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'last_login_at' => 'datetime',
             'password' => 'hashed',
+            'is_viewer' => 'boolean',
         ];
+    }
+
+    /**
+     * 👁️ 뷰어(읽기 전용) — 최고관리자와 같은 메뉴 · 같은 범위를 보되 아무것도 바꾸지 못한다 (jin 2026-12-03, 사외이사 등).
+     * 표시는 **최고관리자 계정에만** 뜻이 있다(다른 권한에 켜져 있어도 무시). 쓰기는 `App\Support\ViewerGuard` 가 한 곳에서 막는다.
+     * 🚫 `$fillable` 에 넣지 않는다 — 사용자 관리에서 시스템관리자가 직접 대입할 때만 바뀐다.
+     */
+    public function isViewer(): bool
+    {
+        return $this->permission === 'admin' && (bool) $this->is_viewer;
     }
 
     public function isSuperAdmin(): bool
@@ -348,6 +359,11 @@ class User extends Authenticatable
      */
     public function approvalRank(): int
     {
+        // 👁️ 뷰어(읽기 전용)는 결재 사다리에 없다 — 결재 차례 · 제출 자격 · 위임 어디에도 안 걸린다.
+        if ($this->isViewer()) {
+            return 0;
+        }
+
         return match ($this->permission) {
             'super' => 4,
             'admin' => 3,

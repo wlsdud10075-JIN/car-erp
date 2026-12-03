@@ -25,6 +25,9 @@ return [
         'last_login' => 'Last Login',
     ],
     'field' => [
+        'viewer' => 'Viewer (read-only)',
+        'viewer_short' => 'Viewer',
+        'viewer_note' => 'Sees the same menus as a top admin but cannot save, delete, send or download Excel. Receives no notifications and cannot be an approver.',
         'approval_title' => 'Approval title (monthly settlement)',
         'approval_title_none' => 'Not set — not in the approval line (legacy approver)',
         'approval_title_note' => 'The approval line is Submit → Director → Executive → CEO. Pick where this person sits. "Not set" keeps them out of the line; only companies with no titles fall back to the legacy ladder (Manager → Administrator).',

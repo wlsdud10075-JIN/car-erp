@@ -2,16 +2,20 @@
 
 namespace App\Providers;
 
+use App\Exceptions\ViewerReadOnlyException;
 use App\Listeners\NotifyScheduledTaskOutcome;
 use App\Listeners\RecordScheduledTaskRun;
 use App\Models\Vehicle;
 use App\Services\Assistant\OllamaClient;
 use App\Services\Kakao\AnthropicKakaoClient;
 use App\Services\Kakao\KakaoClassifierClient;
+use App\Support\ViewerGuard;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Events\ScheduledTaskFailed;
 use Illuminate\Console\Events\ScheduledTaskFinished;
 use Illuminate\Console\Events\ScheduledTaskStarting;
+use Illuminate\Database\Events\ConnectionEstablished;
+use Illuminate\Mail\Events\MessageSending;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
@@ -56,6 +60,30 @@ class AppServiceProvider extends ServiceProvider
             'livewire.temporary_file_upload.rules' => ['required', 'file', 'max:'.Vehicle::DOCUMENT_MAX_KB],
             'livewire.temporary_file_upload.max_upload_time' => 30,
         ]);
+
+        // 👁️ 뷰어(읽기 전용) 계정 — DB 에 쓰기 직전에 막는다 (jin 2026-12-03). 연결이 새로 만들어질 때마다 붙인다
+        //    (병렬 테스트 · 재연결에서 연결 객체가 바뀐다). 이미 만들어진 연결에도 한 번.
+        Event::listen(ConnectionEstablished::class, fn ($e) => ViewerGuard::attach($e->connection));
+        foreach (app('db')->getConnections() as $connection) {
+            ViewerGuard::attach($connection);
+        }
+        // 뷰어가 「바꾸는 동작」을 누르면 **실행 전에** 멈춘다 — DB 가드보다 앞에서 막아야 알림톡 · 파일 삭제처럼
+        //    DB 쓰기 전에 끝나는 부수효과가 안 일어난다. 이름으로 거르는 것이라 빠질 수 있다 → 뒤에 DB 가드 · 서비스 입구 가드가 받친다.
+        \Livewire\on('call', function ($component, $method, $params, $context, $returnEarly) {
+            if (ViewerGuard::active() && ViewerGuard::isMutatingCall((string) $method)) {
+                $component->dispatch('notify', message: __('common.viewer_read_only'), type: 'error');
+                $returnEarly(null);
+            }
+        });
+        // 메일은 어디서 보내든 뷰어 요청이면 보내지 않는다.
+        Event::listen(MessageSending::class, fn () => ViewerGuard::active() ? false : null);
+        // Livewire 요청에서 막히면 오류 창 대신 안내 토스트(화면은 그대로 남는다).
+        \Livewire\on('exception', function ($component, $e, $stopPropagation) {
+            if ($e instanceof ViewerReadOnlyException) {
+                $stopPropagation();
+                $component->dispatch('notify', message: $e->getMessage(), type: 'error');
+            }
+        });
 
         // claudereview A — 문서 다운로드 Rate Limiting (정책 D 유지의 보상통제).
         // 사용자당 분당 제한 + (이론상) 미인증 시 IP fallback. 정상 사용(하루 수~수십 건)은 무영향.

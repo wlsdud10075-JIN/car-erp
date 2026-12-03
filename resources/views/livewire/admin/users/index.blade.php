@@ -56,6 +56,9 @@ new #[Layout('components.layouts.app')] class extends Component {
     // 월정산 v3 (2026-10-09) — 최고관리자 결재 직급(부장/상무/대표). 빈값 = 종전(최종 승인자).
     public string $approval_title = '';
 
+    /** 👁️ 뷰어(읽기 전용) — 최고관리자 계정에만, 시스템관리자만 켜고 끈다 (jin 2026-12-03). */
+    public bool $is_viewer = false;
+
     public function pickPerm(string $perm): void
     {
         $this->permFilter = ($this->permFilter === $perm && $this->roleFilter === '' && $this->titleFilter === '') ? '' : $perm;
@@ -152,6 +155,7 @@ new #[Layout('components.layouts.app')] class extends Component {
         $this->role       = $user->role       ?? '영업';
         $this->type       = $user->type       ?? '';
         $this->approval_title = $user->approval_title ?? '';
+        $this->is_viewer = (bool) $user->is_viewer;
         $this->manager_user_ids = $user->managers()->pluck('users.id')->map(fn ($i) => (string) $i)->all();
         $this->showPanel  = true;
     }
@@ -260,7 +264,8 @@ new #[Layout('components.layouts.app')] class extends Component {
             'permission'        => $this->permission,
             'role'              => $this->role,
             'type'              => $typeValue,
-            'approval_title'    => $this->permission === 'admin' && $this->approval_title !== '' ? $this->approval_title : null,
+            // 👁️ 뷰어는 결재선에 들어갈 수 없다 — 직급을 비운다.
+            'approval_title'    => $this->permission === 'admin' && $this->approval_title !== '' && ! ($this->is_viewer && auth()->user()->isSuperAdmin()) ? $this->approval_title : null,
             'manager_user_id'   => $managerValue,
             'email_verified_at' => now(),
         ];
@@ -275,6 +280,21 @@ new #[Layout('components.layouts.app')] class extends Component {
             }
             $user = User::findOrFail($this->editingId);
             $user->update($data);
+        }
+
+        // 👁️ 뷰어 표시는 **시스템관리자만** 바꾼다 — fillable 이 아니라 직접 대입(다른 사람이 저장하면 종전 값 그대로).
+        //    최고관리자 계정에서만 뜻이 있다. 권한을 다른 것으로 바꾸면 꺼진다.
+        if (auth()->user()->isSuperAdmin()) {
+            $viewer = $this->permission === 'admin' && $this->is_viewer;
+            if ((bool) $user->is_viewer !== $viewer) {
+                $user->is_viewer = $viewer;
+                $user->save();
+                \App\Models\AuditLog::create([
+                    'user_id' => auth()->id(), 'auditable_type' => User::class, 'auditable_id' => $user->id,
+                    'action' => 'viewer_flag_changed', 'column_name' => 'is_viewer',
+                    'old_value' => $viewer ? '0' : '1', 'new_value' => $viewer ? '1' : '0', 'ip_address' => request()?->ip(),
+                ]);
+            }
         }
 
         // 2026-05-21 — User-Salesman 자동 미러링 (사용자 결정: 영업 user = 영업담당자).
@@ -349,6 +369,7 @@ new #[Layout('components.layouts.app')] class extends Component {
         $this->role = '영업';
         $this->type = '';
         $this->approval_title = '';
+        $this->is_viewer = false;
         $this->manager_user_ids = [];
     }
 
@@ -641,7 +662,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     @php
         [$permBadge, $avatarCls] = $permMeta[$u->permission ?? 'user'] ?? $permMeta['user'];
         $permLabel = __('nav.permission.'.($u->permission ?? 'user'));
-        $sub = $u->permission === 'user' ? ($u->role ? __('domain.role.'.$u->role) : null) : ($u->permission === 'admin' ? $u->approval_title : null);
+        $sub = $u->permission === 'user' ? ($u->role ? __('domain.role.'.$u->role) : null) : ($u->permission === 'admin' ? ($u->is_viewer ? __('user.field.viewer_short') : $u->approval_title) : null);
         $showCaption = $prevPerm !== $u->permission; $prevPerm = $u->permission;
     @endphp
     @if($showCaption)
@@ -786,6 +807,18 @@ new #[Layout('components.layouts.app')] class extends Component {
                 <p class="mt-1 text-xs text-gray-400">{{ __('user.field.approval_title_note') }}</p>
                 @error('approval_title')<p class="mt-1 text-xs text-red-500">{{ $message }}</p>@enderror
             </div>
+            {{-- 👁️ 뷰어(읽기 전용) — 시스템관리자만 보이고 바꾼다 (jin 2026-12-03, 사외이사 등) --}}
+            @if(auth()->user()->isSuperAdmin())
+            <div>
+                <label class="flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm text-gray-800" data-viewer-toggle>
+                    <input type="checkbox" wire:model="is_viewer" class="mt-0.5 rounded border-gray-300">
+                    <span>
+                        <span class="font-medium">{{ __('user.field.viewer') }}</span>
+                        <span class="mt-0.5 block text-xs text-gray-500">{{ __('user.field.viewer_note') }}</span>
+                    </span>
+                </label>
+            </div>
+            @endif
             @endif
             @endif
             @if($permission === 'user')

@@ -345,6 +345,7 @@ return [
 
     // ─── users ──────────────────────────────────────────────────────────
     'users' => [
+        'is_viewer' => '뷰어(읽기 전용)',
         'name' => '이름',
         'email' => '이메일',
         'permission' => '권한',
@@ -578,6 +579,7 @@ return [
         'settlement_gate_override_released' => '정산 게이트 예외 해제',
         'bulk_cost_applied' => '비용 일괄 기입',
         'secondary_bulk_closed' => '2차 정산 일괄 마감',
+        'viewer_flag_changed' => '뷰어(읽기 전용) 표시 변경',
         'lock_toggle_changed' => '락 켜기/끄기',
         'unsecured_limit_toggle_changed' => '무담보 한도 기능 켜기/끄기',
         'buyer_cash_toggle_changed' => '바이어 현금 원장 켜기/끄기',
