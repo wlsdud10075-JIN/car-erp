@@ -935,6 +935,15 @@ jin «배포할 거 잘 묶어서 갖고 있어. 저녁에 배포하게». dev �
 - 과입금 잡손실·회사이익 전환 collector_id 버그(ssancarerp 박수정 5회 FK 실패, §8 #126) · 사용자관리 권한 하위 묶음 칩 + 두 열 카드
 - 배포 뒤 확인: ssancarerp 334소8009(7367) 는 최영숙이 13:39 에 전환 완료(업무관리자라 통과) — 박수정 재시도 불필요.
 
+## 2026-12-03 (3) — master `7498ce07` · 마이그 0 · board 선적요청 후보(/shippable)에서 이미 출항한 차 제외 (jin «배포해줘», 14시)
+
+- run 47036776692 잡 5개 success · 3사 서버 `7498ce07` · /login 200(heysellcar · heymancar · karaba-erp). 로컬 전체 4,194 통과(건너뜀 1). cherry-pick 1커밋(dev `e580fc4e`), 문서 dev `3f11c635`.
+- **무엇** — jin(board 세션에서) «배에 타서 바다 위인 차는 board 선적요청에 안 떴으면». `ShippingRequestController::shippable()` 에 「`shipping_date` 가 비었거나 > 오늘 23:59:59(`Vehicle::departedDateBoundary`)」 조건. ETA 는 안 본다. 응답 모양 그대로(건수만 준다), board 코드 변경 없음(가이드 문구만).
+  - 🚫 `scopeDeparted` 통째로 쓰지 않았다 — 그 안의 `warehouse_out_date` 는 종전 금지 그대로(반입지 없이 출고일만 찍힌 차).
+- **실측** — 배포 전(12-03 14시경, 조건 재현): ssancarerp 후보 4,704대 중 선적일 ≤ 오늘 4,298대(91일+ 3,798 · 엑셀 적재 3,822 · 거래완료 3,742, 영업 한 사람 최대 590대) · heymanerp 140 중 95 · karabaerp 148 중 0. 배포 뒤(배포된 `shippable()` 을 영업마다 호출): ssancarerp 합 395대(19명, 최대 82) · heymanerp 45대(3명, 최대 41).
+- ⚠️ **알고 가는 것(jin 에게 보고 · 승인)** — 선적일은 예정일로도 적는다: 예정일이 지났는데 실제로 안 떠난 차는 ERP 에서 날짜를 고칠 때까지 후보에 없다 · 떠난 뒤에는 board 에서 묶을 수 없다. 「후보에 차가 안 보인다」 제보가 오면 그 차의 선적일부터 본다.
+- 가드 `BoardShippableScopeTest::test_vehicles_that_already_sailed_are_not_candidates` · 스펙 `docs/integration/board-portal-api.md` §5-1.
+
 ## 2026-12-03 (2) — master `72a60e64` · 마이그 0 · 관제센터에 회사별 알림톡 발송량(7일 날짜별 · 오늘 많이 나간 알림 · 급증 주의) (jin «배포해줘», 12시)
 
 - run 47026720328 잡 5개 success · 3사 서버 `72a60e64` · /login 200(heysellcar · heymancar · karaba-erp). 로컬 전체 4,193 통과(건너뜀 1). cherry-pick 1커밋(dev `77eb6f88`).
