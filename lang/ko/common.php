@@ -31,6 +31,7 @@ return [
     'unassigned' => '미배정',
     'per_page' => ':count개씩',
     'total' => '총 :count개',
+    'ai_connector_not_allowed' => 'AI 커넥터를 쓸 수 있도록 지정되지 않은 계정입니다. 관리자에게 문의해 주세요.',
     'viewer_read_only' => '뷰어(읽기 전용) 계정은 저장 · 삭제 · 발송 · 내려받기를 할 수 없습니다.',
     'viewer_badge' => '뷰어 · 읽기 전용',
     'unsaved_title' => '변경 사항이 있습니다',

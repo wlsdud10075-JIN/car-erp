@@ -1,5 +1,7 @@
 <?php
 
+use App\Models\User;
+
 return [
 
     /*
@@ -40,6 +42,13 @@ return [
             'driver' => 'session',
             'provider' => 'users',
         ],
+
+        // 🤖 AI 커넥터 전용 (jin 2026-12-04 시범) — 개인 AI 가 OAuth 토큰으로 들어오는 길. 화면 로그인(web)과 무관하다.
+        //    이 가드를 쓰는 주소는 `routes/ai.php` 의 커넥터 하나뿐이고, 스위치가 꺼져 있으면 그 주소는 404 다.
+        'api' => [
+            'driver' => 'passport',
+            'provider' => 'users',
+        ],
     ],
 
     /*
@@ -62,7 +71,7 @@ return [
     'providers' => [
         'users' => [
             'driver' => 'eloquent',
-            'model' => env('AUTH_MODEL', App\Models\User::class),
+            'model' => env('AUTH_MODEL', User::class),
         ],
 
         // 'users' => [

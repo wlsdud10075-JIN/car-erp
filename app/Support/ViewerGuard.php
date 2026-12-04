@@ -28,6 +28,12 @@ class ViewerGuard
     /** `users` 는 본인 로그인 흔적 · 비밀번호 · 언어만(로그인 · 로그아웃 · 내 설정). 그 밖의 칸이 섞이면 막는다. */
     public const ALLOWED_USER_COLUMNS = ['remember_token', 'last_login_at', 'updated_at', 'password', 'locale'];
 
+    /**
+     * 🤖 이 요청을 읽기 전용으로 강제한다 — AI 커넥터 요청(`AiConnectorRequest`)이 켠다 (2026-12-04).
+     * 사용자가 뷰어가 아니어도 DB 쓰기가 막힌다(허용 표는 뷰어와 같다). 켠 쪽이 try/finally 로 반드시 끈다.
+     */
+    public static bool $forceReadOnly = false;
+
     public static function attach(Connection $connection): void
     {
         $connection->beforeExecuting(function (string $sql) {
@@ -38,6 +44,9 @@ class ViewerGuard
     /** 지금 로그인한 사람이 뷰어인가. 로그인 사용자가 아직 풀리지 않았으면 false(여기서 사용자를 조회하지 않는다 — 조회가 다시 이 훅을 부른다). */
     public static function active(): bool
     {
+        if (self::$forceReadOnly) {
+            return true;
+        }
         if (! Auth::hasUser()) {
             return false;
         }

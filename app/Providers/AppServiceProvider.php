@@ -9,17 +9,20 @@ use App\Models\Vehicle;
 use App\Services\Assistant\OllamaClient;
 use App\Services\Kakao\AnthropicKakaoClient;
 use App\Services\Kakao\KakaoClassifierClient;
+use App\Support\AiConnector;
 use App\Support\ViewerGuard;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Events\ScheduledTaskFailed;
 use Illuminate\Console\Events\ScheduledTaskFinished;
 use Illuminate\Console\Events\ScheduledTaskStarting;
 use Illuminate\Database\Events\ConnectionEstablished;
+use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Mail\Events\MessageSending;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Passport\Passport;
 use Livewire\Features\SupportIslands\SupportIslands;
 
 class AppServiceProvider extends ServiceProvider
@@ -45,6 +48,12 @@ class AppServiceProvider extends ServiceProvider
             fn () => OllamaClient::fromConfig());
         // 📱 카톡자동화 분류 모델 — 인터페이스 뒤에 두어 테스트는 가짜(녹음 응답)로 바꾼다 (docs/design/kakao-automation.md §10-3).
         $this->app->bind(KakaoClassifierClient::class, AnthropicKakaoClient::class);
+
+        // 🤖 AI 커넥터 (jin 2026-12-04 시범) — Passport 의 OAuth 주소를 자동으로 열지 않는다. `routes/ai.php` 가 스위치
+        //    (`EnsureAiConnectorEnabled`) 안쪽에서 직접 등록한다 → 켜지 않은 회사에서는 /oauth/* 가 404 다.
+        //    기기 코드 로그인(TV · 콘솔용)은 쓰지 않는다. 주소가 등록되기 전(register 단계)에 꺼야 한다.
+        Passport::ignoreRoutes();
+        Passport::$deviceCodeGrantEnabled = false;
     }
 
     /**
@@ -56,6 +65,20 @@ class AppServiceProvider extends ServiceProvider
         //    먼저 걸려 「업로드가 안 된다」로만 보였다. 화면별 검증(사진 10MB 등)은 각자 그대로다. 큰 파일은 올리는 데 오래 걸려
         //    임시파일 유효시간도 30분으로. 서버 nginx·PHP 상한(110M)도 같이 올라가 있어야 실제로 들어온다.
         //    넘는 파일은 공용 업로드 칸(x-erp.file-drop)이 고르는 순간 막고 「압축하거나 나눠서」 안내한다.
+        // 🤖 AI 커넥터 — 로그인 동의 화면 · 연결 수명 (jin 2026-12-04 «연결 만료 기간은 빼고, 관리자가 연결을 끊는 기능»).
+        //    한 번 연결하면 계속 쓴다(접근 토큰은 짧게, 갱신 토큰은 길게 — AI 앱이 알아서 갱신한다). 끊는 것은 지정에서 빼거나
+        //    `ai-connector:pilot --revoke`. 지정되지 않은 사람에게는 동의 화면 자체를 안 보여 준다.
+        if (($proxies = (array) config('mcp.trusted_proxies', [])) !== []) {   // 개발 PC 의 임시 터널 시험용 — 운영은 비어 있다
+            TrustProxies::at($proxies);
+        }
+        Passport::tokensExpireIn(new \DateInterval('PT12H'));
+        Passport::refreshTokensExpireIn(new \DateInterval('P10Y'));
+        Passport::authorizationView(function (array $parameters) {
+            abort_unless(AiConnector::allows(auth()->user()), 403, __('common.ai_connector_not_allowed'));
+
+            return view('mcp.authorize', $parameters);
+        });
+
         config([
             'livewire.temporary_file_upload.rules' => ['required', 'file', 'max:'.Vehicle::DOCUMENT_MAX_KB],
             'livewire.temporary_file_upload.max_upload_time' => 30,

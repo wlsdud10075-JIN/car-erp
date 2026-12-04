@@ -12,11 +12,13 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
+use Laravel\Passport\Contracts\OAuthenticatable;
+use Laravel\Passport\HasApiTokens;
 
-class User extends Authenticatable
+class User extends Authenticatable implements OAuthenticatable
 {
     /** @use HasFactory<UserFactory> */
-    use HasFactory, Notifiable;
+    use HasApiTokens, HasFactory, Notifiable;   // HasApiTokens = 🤖 AI 커넥터의 OAuth 토큰(2026-12-04 시범). 화면 로그인과 무관
 
     // 큐 14-1 — '전체' role 삭제. '관리' 신설 (서브관리자 — 승인 권한).
     // admin/super는 role 무관 (permission 기반)이라 임의 값 가능 — 시더에서 '관리'로 통일.
@@ -874,6 +876,29 @@ class User extends Authenticatable
      * 🚪 연결된 담당자가 없으면 0(= 어떤 행과도 안 맞는다) — jin 2026-11-22 «없다면 막는 게 맞음».
      *    구: 조건에 `&& $user->salesman` 이 붙어 있어 연결 없는 영업 계정은 제한이 꺼지고 **전체가 보였다**.
      */
+    /**
+     * 🤖 AI 커넥터가 쓰는 담당 범위 (2026-12-04) — `canScopeVehicle()` 과 **같은 뜻**을 목록 조건으로 푼 것.
+     * null = 전 차량(최고/시스템관리자 · 업무관리자 · 재무 · 수출통관) / 배열 = 그 담당자들의 차만(관리 = 담당 영업 · 영업 = 본인).
+     * ERP 를 못 쓰는 계정은 빈 배열(아무것도 없음). 🚫 `assistantSalesScopeIds()` 로 대신하지 않는다 — 그쪽은 재무에게 빈 목록을 준다.
+     *
+     * @return array<int, int>|null
+     */
+    public function aiScopeSalesmanIds(): ?array
+    {
+        if (! $this->canAccessErp()) {
+            return [];
+        }
+        if ($this->isAdmin() || $this->isManager()) {
+            return null;
+        }
+
+        return match ($this->role) {
+            '영업' => [$this->ownSalesmanScopeId()],
+            '관리' => $this->getSubordinateSalesmanIds(),
+            default => null,
+        };
+    }
+
     public function ownSalesmanScopeId(): int
     {
         return (int) ($this->salesman?->id ?? 0);

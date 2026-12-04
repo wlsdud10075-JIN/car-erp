@@ -31,6 +31,7 @@ return [
     'unassigned' => 'Unassigned',
     'per_page' => ':count / page',
     'total' => ':count total',
+    'ai_connector_not_allowed' => 'This account is not enabled for the AI connector. Please contact an administrator.',
     'viewer_read_only' => 'Viewer (read-only) accounts cannot save, delete, send or download.',
     'viewer_badge' => 'Viewer · read-only',
     'unsaved_title' => 'You have unsaved changes',

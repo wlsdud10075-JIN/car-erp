@@ -39,5 +39,16 @@
     "Dark": "어둡게",
     "System": "시스템",
     "Saved.": "저장했습니다.",
-    "Manage your profile and account settings": "프로필과 계정 설정을 관리합니다"
+    "Manage your profile and account settings": "프로필과 계정 설정을 관리합니다",
+    "Authorize Application": "AI 앱 연결 허용",
+    "Authorize MCP": "AI 앱 연결",
+    "Authorize :name": ":name 연결을 허용할까요?",
+    "This application will be able to:": "허용하면 이 앱이 할 수 있는 것:",
+    "Use available MCP functionality.": "내 ERP 권한 범위 안에서 조회만 합니다(수정 · 저장 · 발송은 할 수 없습니다). 조회한 내용은 이 AI 서비스로 전달됩니다.",
+    "You will be redirected to :uri": "허용하면 :uri 로 돌아갑니다",
+    "Logged in as:": "로그인한 계정:",
+    "Permissions:": "권한:",
+    "Authorize": "허용",
+    "Authorizing...": "연결하는 중…",
+    "Use MCP server": "ERP 조회 도구 사용"
 }

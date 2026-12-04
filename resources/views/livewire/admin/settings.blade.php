@@ -55,6 +55,9 @@ new #[Layout('components.layouts.app')] class extends Component
 
     public bool $assistantEnabled = false;
 
+    /** 🤖 개인 AI 커넥터(직원이 쓰던 ChatGPT 등이 ERP 를 읽는 창구) 스위치 (jin 2026-12-04). 쓸 사람 = 「공개 범위」 표의 「AI 커넥터」 칸. */
+    public bool $aiConnectorEnabled = false;
+
     // 🔒 락 관제 — 돈 흐름 락 토글. lock 키 => bool. 기본값·단일출처 = Setting::LOCK_DEFAULTS.
     public array $lockToggles = [];
 
@@ -194,6 +197,7 @@ new #[Layout('components.layouts.app')] class extends Component
         $this->domesticPayoutEnabled = Setting::domesticPayoutEnabled();
         $this->loadPayrollViewerMatrix();
         $this->assistantEnabled = (bool) Setting::get('assistant_enabled', false);
+        $this->aiConnectorEnabled = \App\Support\AiConnector::enabled();
         foreach (Setting::LOCK_DEFAULTS as $lock => $default) {
             $this->lockToggles[$lock] = Setting::lockEnabled($lock);
         }
@@ -1241,7 +1245,7 @@ new #[Layout('components.layouts.app')] class extends Component
         if (! auth()->user()?->isSuperAdmin()) {
             abort(403);
         }
-        $ids = $cat === 'kakao'
+        $ids = in_array($cat, ['kakao', 'ai_connector'], true)
             ? $this->payrollViewerCandidates->pluck('id')->map(fn ($i) => (string) $i)->values()->all()
             : array_map('strval', $this->payrollViewerAllowedIds());
         $current = array_map('strval', (array) ($this->payrollViewerMatrix[$cat] ?? []));
@@ -1275,6 +1279,8 @@ new #[Layout('components.layouts.app')] class extends Component
         $this->payrollViewerMatrix['settlement'] = $settle === null
             ? $this->payrollViewerCandidates->filter(fn ($u) => $u->canAccessSettlement())->pluck('id')->map(fn ($i) => (string) $i)->values()->all()
             : array_map('strval', $settle);
+        // 🤖 개인 AI 커넥터 쓸 사람(jin 2026-12-04) — 🚨 저장 전엔 **아무도 체크하지 않는다**(밖으로 나가는 기능이라 고른 사람만. 다른 칸의 「저장 전 = 전원」과 반대).
+        $this->payrollViewerMatrix['ai_connector'] = array_map('strval', \App\Support\AiConnector::allowedUserIds());
     }
 
     public function savePayrollViewers(): void
@@ -1353,6 +1359,21 @@ new #[Layout('components.layouts.app')] class extends Component
                 'old_value' => $beforeKakao === null ? null : json_encode($beforeKakao), 'new_value' => json_encode($kakao), 'ip_address' => request()?->ip(),
             ]);
         }
+        // 🤖 개인 AI 커넥터 쓸 사람(jin 2026-12-04) — 후보 = 로그인하는 전원. 빠진 사람은 연결(토큰)도 끊는다 — 다시 넣으면 AI 앱에서 새로 로그인한다.
+        $ai = array_values(array_intersect(array_map('intval', (array) ($this->payrollViewerMatrix['ai_connector'] ?? [])), $everyone));
+        sort($ai);
+        $beforeAi = \App\Support\AiConnector::allowedUserIds();
+        sort($beforeAi);
+        if ($ai !== $beforeAi) {
+            $av = Setting::updateOrCreate(['key' => \App\Support\AiConnector::KEY_VIEWERS],
+                ['value' => json_encode($ai), 'type' => 'string', 'description' => '개인 AI 커넥터 쓰는 사람(user id)']);
+            \App\Support\AiConnector::revokeTokensOf(array_values(array_diff($beforeAi, $ai)));
+            \App\Models\AuditLog::create([
+                'user_id' => auth()->id(), 'auditable_type' => Setting::class, 'auditable_id' => $av->id,
+                'action' => 'ai_connector_viewers_changed', 'column_name' => \App\Support\AiConnector::KEY_VIEWERS,
+                'old_value' => json_encode($beforeAi), 'new_value' => json_encode($ai), 'ip_address' => request()?->ip(),
+            ]);
+        }
         Setting::flushRiskParamMemo();
         $this->loadPayrollViewerMatrix();
         $this->dispatch('notify', message: __('feature_settings.saved'), type: 'success');
@@ -1370,6 +1391,28 @@ new #[Layout('components.layouts.app')] class extends Component
             ['key' => 'assistant_enabled'],
             ['value' => $value ? '1' : '0', 'type' => 'boolean', 'description' => '사내 업무 도우미(로컬 LLM 챗봇) 활성화'],
         );
+        $this->dispatch('notify', message: __('feature_settings.saved'), type: 'success');
+    }
+
+    // 🤖 개인 AI 커넥터 스위치 (jin 2026-12-04) — 끄면 커넥터 · OAuth 주소가 전부 404 가 된다. 누가 켜고 껐는지 감사로그에 남긴다.
+    public function updatedAiConnectorEnabled(bool $value): void
+    {
+        if (! auth()->user()?->isSuperAdmin()) {
+            abort(403);
+        }
+        $before = \App\Support\AiConnector::enabled();
+        $setting = Setting::updateOrCreate(
+            ['key' => \App\Support\AiConnector::KEY_ENABLED],
+            ['value' => $value ? '1' : '0', 'type' => 'boolean', 'description' => '개인 AI 커넥터(MCP) 사용'],
+        );
+        if ($before !== $value) {
+            \App\Models\AuditLog::create([
+                'user_id' => auth()->id(), 'auditable_type' => Setting::class, 'auditable_id' => $setting->id,
+                'action' => 'ai_connector_toggled', 'column_name' => \App\Support\AiConnector::KEY_ENABLED,
+                'old_value' => $before ? '1' : '0', 'new_value' => $value ? '1' : '0', 'ip_address' => request()?->ip(),
+            ]);
+        }
+        $this->loadPayrollViewerMatrix();
         $this->dispatch('notify', message: __('feature_settings.saved'), type: 'success');
     }
 
@@ -2260,7 +2303,9 @@ new #[Layout('components.layouts.app')] class extends Component
                  // 🧮 「정산 처리」 화면 볼 사람(jin 2026-11-28) — 메뉴 칸. 맨 앞에.
                  $pvCats = ['settlement' => __('feature_settings.settlement_col')] + $pvCats;
                  // 📱 카톡자동화 쓰는 사람(jin 2026-11-10) — 회사 토글이 켜진 회사만 칸이 보인다. 전원 후보라 모든 줄에 체크칸.
-                 if ($kakaoAssistantEnabled) { $pvCats['kakao'] = __('feature_settings.kakao_col'); } @endphp
+                 if ($kakaoAssistantEnabled) { $pvCats['kakao'] = __('feature_settings.kakao_col'); }
+                 // 🤖 개인 AI 커넥터 쓸 사람(jin 2026-12-04) — 스위치를 켠 회사만 칸이 보인다. 전원 후보.
+                 if ($aiConnectorEnabled) { $pvCats['ai_connector'] = __('feature_settings.ai_connector_col'); } @endphp
             <div class="rounded-md border border-gray-100 px-3 py-2" data-payroll-viewers>
                 <div class="text-sm text-gray-700">{{ __('feature_settings.payroll_viewers') }}
                     <span class="mt-0.5 block text-xs text-gray-400">{{ __('feature_settings.payroll_viewers_sub') }}</span>
@@ -2282,7 +2327,7 @@ new #[Layout('components.layouts.app')] class extends Component
                         <tr data-payroll-viewer-row="{{ $cand->id }}">
                             <td class="bg-white py-1 pr-2 whitespace-nowrap text-gray-700" style="position:sticky;left:0;z-index:1">{{ $cand->name }} <span class="text-gray-400">· {{ $cand->approval_title ?: ($cand->permission === 'user' ? $cand->role : __('nav.permission.'.$cand->permission)) }}</span></td>
                             @foreach($pvCats as $cat => $label)
-                            @if($cat !== 'kakao' && ! $cand->canEditPayroll())
+                            @if(! in_array($cat, ['kakao', 'ai_connector'], true) && ! $cand->canEditPayroll())
                             <td class="px-1 py-1 text-center text-gray-300">—</td>{{-- 급여 칸은 급여 입력 권한자(관리 이상·재무)만 --}}
                             @else
                             <td class="px-1 py-1 text-center"><input type="checkbox" wire:model="payrollViewerMatrix.{{ $cat }}" value="{{ $cand->id }}" class="h-4 w-4 rounded border-gray-300" aria-label="{{ $cand->name }} {{ $label }}"></td>
@@ -2328,6 +2373,18 @@ new #[Layout('components.layouts.app')] class extends Component
             @unless(config('assistant.enabled'))
                 <p class="text-[11px] text-amber-600">{{ __('feature_settings.assistant_infra_warn') }}</p>
             @endunless
+            {{-- 🤖 개인 AI 커넥터 (jin 2026-12-04) — 직원이 원래 쓰던 AI(ChatGPT 등)가 그 사람의 ERP 권한으로 읽는 창구. 쓸 사람은 위 「공개 범위」 표의 「AI 커넥터」 칸. --}}
+            <label class="flex cursor-pointer items-center justify-between gap-3 rounded-md border border-gray-100 px-3 py-2" data-ai-connector-toggle>
+                <span class="text-sm text-gray-700">{{ __('feature_settings.ai_connector_label') }}
+                    <span class="mt-0.5 block text-xs text-gray-400">{{ __('feature_settings.ai_connector_sub') }}</span>
+                </span>
+                <input type="checkbox" wire:model.live="aiConnectorEnabled" class="peer sr-only">
+                <span class="relative h-5 w-9 shrink-0 rounded-full bg-gray-300 transition-colors peer-checked:bg-violet-500
+                             after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:transition-transform peer-checked:after:translate-x-4"></span>
+            </label>
+            @if($aiConnectorEnabled)
+                <p class="text-[11px] text-gray-500" data-ai-connector-url>{{ __('feature_settings.ai_connector_url') }} <code class="rounded bg-gray-100 px-1">{{ url('/mcp/erp') }}</code></p>
+            @endif
         </div>
     </div>
 
