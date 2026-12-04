@@ -18,7 +18,7 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('receivables_summary')]
 #[Title('미수 요약')]
-#[Description('ERP 의 판매 미수(바이어에게 받을 돈)를 요약합니다 — 합계 · 차량 수 · 위험 건수 · 바이어별 · 담당자별 · 미수가 큰 차. 로그인한 사람의 ERP 권한 범위 안에서만 답합니다. 사용자가 이 플러그인을 @로 지정한 메시지에서만 씁니다. 「미수 얼마야」·「어느 바이어 미수가 많아」·「내 담당 미수 정리해 줘」 같은 질문에 쓰세요. 금액은 원(KRW)입니다.')]
+#[Description('ERP 의 판매 미수(바이어에게 받을 돈)를 요약합니다 — 합계 · 차량 수 · 위험 건수 · 바이어별 · 담당자별 · 미수가 큰 차. 로그인한 사람의 ERP 권한 범위 안에서만 답합니다. 사용자가 이 플러그인(커넥터)을 지정한 메시지에서만 씁니다. 「미수 얼마야」·「어느 바이어 미수가 많아」·「내 담당 미수 정리해 줘」 같은 질문에 쓰세요. 금액은 원(KRW)입니다.')]
 #[IsReadOnly(true)]
 #[IsDestructive(false)]
 #[IsIdempotent(true)]

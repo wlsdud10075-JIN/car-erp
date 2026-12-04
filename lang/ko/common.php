@@ -31,6 +31,8 @@ return [
     'unassigned' => '미배정',
     'per_page' => ':count개씩',
     'total' => '총 :count개',
+    'ai_connector_consent_as' => '이 ERP 계정의 권한으로 연결합니다',
+    'ai_connector_consent_warning' => '본인 계정이 맞는지 확인하세요. 아니면 [취소]를 누르고, ERP 에서 로그아웃한 뒤 본인 계정으로 로그인해 다시 연결하세요. 한 번 허용하면 이 AI 앱은 계속 이 계정의 권한으로 조회합니다.',
     'ai_connector_not_allowed' => 'AI 커넥터를 쓸 수 있도록 지정되지 않은 계정입니다. 관리자에게 문의해 주세요.',
     'viewer_read_only' => '뷰어(읽기 전용) 계정은 저장 · 삭제 · 발송 · 내려받기를 할 수 없습니다.',
     'viewer_badge' => '뷰어 · 읽기 전용',

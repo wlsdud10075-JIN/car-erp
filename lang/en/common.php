@@ -31,6 +31,8 @@ return [
     'unassigned' => 'Unassigned',
     'per_page' => ':count / page',
     'total' => ':count total',
+    'ai_connector_consent_as' => 'This AI app will be connected with the permissions of this ERP account',
+    'ai_connector_consent_warning' => 'Make sure this is your own account. If not, press Cancel, log out of the ERP, log in with your own account and connect again. Once allowed, the AI app keeps reading with this account\'s permissions.',
     'ai_connector_not_allowed' => 'This account is not enabled for the AI connector. Please contact an administrator.',
     'viewer_read_only' => 'Viewer (read-only) accounts cannot save, delete, send or download.',
     'viewer_badge' => 'Viewer · read-only',

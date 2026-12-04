@@ -5,18 +5,24 @@ namespace Tests\Feature;
 use App\Exceptions\ViewerReadOnlyException;
 use App\Http\Middleware\AiConnectorRequest;
 use App\Mcp\Servers\ErpServer;
+use App\Mcp\Tools\CapitalStatusTool;
 use App\Mcp\Tools\GuideSearchTool;
+use App\Mcp\Tools\MyAccountTool;
+use App\Mcp\Tools\PayoutBatchesTool;
 use App\Mcp\Tools\ReceivablesChangesTool;
 use App\Mcp\Tools\ReceivablesSummaryTool;
 use App\Mcp\Tools\UsersListTool;
 use App\Mcp\Tools\VehicleLookupTool;
 use App\Models\AuditLog;
 use App\Models\Buyer;
+use App\Models\CashSnapshot;
 use App\Models\FinalPayment;
 use App\Models\Salesman;
 use App\Models\Setting;
+use App\Models\SettlementPayoutBatch;
 use App\Models\User;
 use App\Models\Vehicle;
+use App\Services\AiConnector\FinanceQueries;
 use App\Support\AiConnector;
 use App\Support\ViewerGuard;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -296,6 +302,73 @@ class AiConnectorTest extends TestCase
             json_decode((string) file_get_contents($source), true), $cards,
             '기능 카드 원본과 사본이 다릅니다 — `cp scripts/notion-cards/cards.json resources/ai-connector/guide-cards.json` 로 맞추세요.'
         );
+    }
+
+    /** 💰 재무 도구 = 그 화면의 ERP 권한 그대로 (jin 12-04 «금액적인 것도 권한대로의 역할대로 … ERP 의 권한 역할 그대로»). 못 보는 사람에게는 금액이 한 글자도 안 나간다. */
+    public function test_finance_tools_follow_the_screen_permissions(): void
+    {
+        $admin = User::factory()->create(['permission' => 'admin', 'role' => '관리']);
+        $manager = User::factory()->create(['permission' => 'manager', 'role' => '관리']);   // 업무관리자 — 월정산은 보고(저장 전 기본 = 관리 이상), 자금 손익은 못 본다
+        $this->pilot($admin, $manager, $this->finance);
+        CashSnapshot::create(['snapshot_date' => now()->toDateString(), 'balance_krw' => 123_456_789, 'balance_usd' => 0, 'balance_eur' => 0,
+            'inventory_krw' => 1_000, 'unsold_inventory_krw' => 1_000, 'receivable_krw' => 2_000, 'payable_krw' => 300, 'advance_krw' => 0, 'auction_deposit_krw' => 0, 'fx_usd' => 1400, 'fx_eur' => 1500]);
+        SettlementPayoutBatch::create(['month' => '2026-11', 'kind' => 'month', 'status' => 'approved', 'submitter_id' => $admin->id, 'submitter_rank' => 2, 'current_level' => 3,
+            'total_payout' => 98_765_432, 'settlement_count' => 7, 'submitted_at' => now(), 'decided_at' => now()]);
+        SettlementPayoutBatch::create(['month' => '2026-11', 'kind' => 'domestic', 'status' => 'approved', 'submitter_id' => $admin->id, 'submitter_rank' => 2, 'current_level' => 3,
+            'total_payout' => 55_554_444, 'settlement_count' => 0, 'submitted_at' => now(), 'decided_at' => now()]);
+        $q = new FinanceQueries;
+
+        // 화면 권한과 같은지 — 함수를 그대로 부르므로 어긋날 수 없지만, 누가 누구인지 고정해 둔다
+        foreach ([$admin, $manager, $this->finance, $this->manager] as $u) {
+            $this->assertSame($u->canViewCapital(), $q->canSeeCapital($u), "자금 손익 #{$u->id}");
+            $this->assertSame($u->canSeeStaffPayout(), ! isset($q->payoutBatches($u)['error']) && $q->payoutBatches($u)['batches'] !== [], "월정산 #{$u->id}");
+        }
+
+        // 최고관리자 — 자금 현황 · 월정산 둘 다
+        ErpServer::actingAs($admin)->tool(CapitalStatusTool::class)->assertOk()->assertSee('123456789')->assertSee('순자산')->assertSee('E8E5F5');
+        ErpServer::actingAs($admin)->tool(PayoutBatchesTool::class)->assertOk()->assertSee('98765432')->assertSee('2026-11')->assertSee('승인');
+        // 업무관리자 — 월정산은 보이고(화면과 같다), 자금 손익은 안 보인다
+        ErpServer::actingAs($manager)->tool(PayoutBatchesTool::class)->assertOk()->assertSee('98765432');
+        ErpServer::actingAs($manager)->tool(CapitalStatusTool::class)->assertDontSee('123456789')->assertDontSee('순자산(자본)');
+        // 재무 — 둘 다 화면에서 못 본다 → 금액이 안 나간다
+        ErpServer::actingAs($this->finance)->tool(CapitalStatusTool::class)->assertDontSee('123456789');
+        ErpServer::actingAs($this->finance)->tool(PayoutBatchesTool::class)->assertDontSee('98765432');
+        // 기능설정에서 월정산 볼 사람을 재무로 지정하면 그때부터 보인다(화면과 같이 움직인다)
+        Setting::updateOrCreate(['key' => 'staff_payout_viewers'], ['value' => json_encode([$this->finance->id]), 'type' => 'string']);
+        ErpServer::actingAs($this->finance->fresh())->tool(PayoutBatchesTool::class)->assertOk()->assertSee('98765432');
+        ErpServer::actingAs($manager->fresh())->tool(PayoutBatchesTool::class)->assertDontSee('98765432');
+
+        // 내수직원 월정산은 볼 사람으로 지정된 사람에게만(회사 토글이 꺼져 있으면 아무에게도)
+        ErpServer::actingAs($admin)->tool(PayoutBatchesTool::class)->assertDontSee('55554444');
+        // 회사 순이익 · 사람별 지급액은 누구에게도 싣지 않는다(조립이 여러 갈래 — money-5 §9)
+        $this->assertStringNotContainsString('company_net', json_encode($q->payoutBatches($admin)));
+    }
+
+    /** 🪪 「나 누구로 연결돼 있어?」 — 계정 · 권한 · 범위 · 볼 수 있는 것. 전화번호는 안 나간다. 허용 화면에도 계정이 크게 보인다. */
+    public function test_my_account_tool_and_consent_screen_show_which_account_is_bound(): void
+    {
+        $admin = User::factory()->create(['permission' => 'admin', 'role' => '관리', 'name' => '가상 최고관리자', 'email' => 'top@example.com', 'phone' => '010-7777-0000']);
+        $this->pilot($admin, $this->manager, $this->finance);
+
+        ErpServer::actingAs($admin)->tool(MyAccountTool::class)->assertOk()
+            ->assertSee('가상 최고관리자')->assertSee('top@example.com')->assertSee('최고관리자')->assertSee('전체 차량')->assertSee('자금 현황')->assertSee('월정산 내역')
+            ->assertDontSee('010-7777-0000');
+        // 관리 — 담당 범위 · 재무 도구 없음(자금 현황은 못 본다)
+        ErpServer::actingAs($this->manager)->tool(MyAccountTool::class)->assertOk()->assertSee('담당 영업 1명')->assertDontSee('자금 현황');
+        // 재무 — 전체 차량 · 재무용 가이드 · 사용자 목록 없음
+        ErpServer::actingAs($this->finance)->tool(MyAccountTool::class)->assertOk()->assertSee('전체 차량')->assertSee('재무용')->assertDontSee('사용자 목록');
+
+        // 허용 화면 — 이름 · 권한이 눈에 띄는 칸에 나오고, 아니면 취소하라는 안내가 있다
+        $html = view('mcp.authorize', [
+            'client' => (object) ['name' => 'ChatGPT', 'redirect_uris' => ['https://chatgpt.com/connector/oauth/x'], 'logo_uri' => null, 'client_uri' => null, 'id' => 'c1'],
+            'user' => $admin, 'scopes' => [], 'request' => request(), 'authToken' => 'tok',
+        ])->render();
+        $box = substr($html, strpos($html, 'data-ai-consent-account'));
+        $box = substr($box, 0, strpos($box, '</div>'));
+        $this->assertStringContainsString('가상 최고관리자', $box);
+        $this->assertStringContainsString('top@example.com', $box);
+        $this->assertStringContainsString(__('nav.permission.admin'), $box);
+        $this->assertStringContainsString(__('common.ai_connector_consent_warning'), $box);
     }
 
     public function test_scope_function_matches_can_scope_vehicle(): void

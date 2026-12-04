@@ -47,4 +47,36 @@ class UserQueries
             'note' => '이메일 · 전화번호는 제공하지 않습니다. 계정을 고치거나 만드는 것은 ERP 사용자 관리 화면에서 합니다.',
         ];
     }
+
+    /**
+     * 🪪 이 연결이 어느 ERP 계정으로 묶여 있나 (jin 2026-12-04 «챗GPT 에서는 내가 ERP 에 뭘로 로그인한지 모르잖아?»).
+     * 연결은 처음 「허용」할 때 로그인돼 있던 계정에 묶인다 — 공용 PC 에서 남의 계정으로 묶이는 일을 사용자가 스스로 확인하게 한다.
+     * 본인 정보라 이메일(로그인 아이디)을 보여 준다. 전화번호는 싣지 않는다.
+     */
+    public function me(User $user): array
+    {
+        $sids = $user->aiScopeSalesmanIds();
+        $finance = app(FinanceQueries::class);
+        $audiences = ['staff' => '직원용', 'finance' => '재무용', 'executive' => '임원용', 'system' => '시스템관리자용'];
+
+        return [
+            'name' => $user->name,
+            'login_email' => $user->email,
+            'permission' => __('nav.permission.'.$user->permission, [], 'ko'),
+            'role' => $user->permission === 'user' ? $user->role : null,
+            'approval_title' => $user->permission === 'admin' ? $user->approval_title : null,
+            'viewer' => $user->isViewer(),
+            'vehicle_scope' => $sids === null ? '전체 차량'
+                : ($user->role === '영업' ? '본인 담당 차량만' : '담당 영업 '.count($sids).'명의 차량(휴가 위임받은 팀 포함)'),
+            'can_see' => array_values(array_filter([
+                '업무 가이드('.implode(' · ', array_map(fn ($a) => $audiences[$a] ?? $a, $user->assistantAudiences())).')',
+                $user->canViewReceivables() ? '미수 — 회사 전체(채권관리 화면과 같음)' : '미수 — 내 담당 범위',
+                '차량 조회 — 위 차량 범위',
+                $user->canManageUsers() ? '사용자 목록(사용자 관리 화면과 같은 범위)' : null,
+                $finance->canSeeCapital($user) ? '자금 현황' : null,
+                $finance->canSeePayouts($user) ? '월정산 내역' : null,
+            ])),
+            'note' => '이 연결은 처음 「허용」을 누를 때 ERP 에 로그인돼 있던 계정에 묶입니다. 본인 계정이 아니면 AI 앱에서 이 플러그인(커넥터) 연결을 끊고, ERP 에 본인 계정으로 로그인한 뒤 다시 연결하세요. 조회만 할 수 있고 수정 · 저장 · 발송은 할 수 없습니다.',
+        ];
+    }
 }

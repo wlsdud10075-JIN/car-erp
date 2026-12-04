@@ -86,9 +86,15 @@
             <!-- Content -->
             <div class="p-6 pt-0 space-y-4">
                 <!-- User Info -->
-                <div class="rounded-lg border p-4 bg-muted/50">
-                    <p class="text-sm text-muted-foreground mb-2">{{ __('Logged in as:') }}</p>
-                    <p class="font-medium">{{ $user->email }}</p>
+                {{-- 🪪 어느 ERP 계정으로 묶이는지 크게 (jin 2026-12-04) — 브라우저가 이미 로그인돼 있으면 로그인 화면 없이 여기로 온다.
+                     공용 PC 에서 남의 계정으로 묶이지 않게, 계정 이름 · 권한을 눈에 띄게 보여 주고 아니면 취소하라고 알린다. 새 유틸 클래스 대신 style(빌드 무관). --}}
+                <div data-ai-consent-account style="border:2px solid #7c3aed; border-radius:10px; padding:14px 16px; background:#f5f3ff">
+                    <p style="font-size:12px; color:#6b7280; margin:0 0 6px">{{ __('common.ai_connector_consent_as') }}</p>
+                    <p style="font-size:20px; font-weight:700; color:#111827; margin:0; line-height:1.3">{{ $user->name }}
+                        <span style="font-size:14px; font-weight:600; color:#6d28d9">· {{ __('nav.permission.'.$user->permission) }}@if($user->permission === 'user' && $user->role) / {{ $user->role }}@endif</span>
+                    </p>
+                    <p style="font-size:13px; color:#374151; margin:4px 0 0">{{ $user->email }}</p>
+                    <p style="font-size:12px; color:#b91c1c; margin:10px 0 0; line-height:1.5">{{ __('common.ai_connector_consent_warning') }}</p>
                 </div>
 
                 <!-- Scopes / Permissions -->
