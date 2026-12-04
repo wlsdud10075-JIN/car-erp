@@ -1,5 +1,6 @@
 <?php
 
+use App\Services\Ops\OpsAnomalyMemory;
 use App\Services\Ops\OpsBrain;
 use App\Services\Ops\OpsHub;
 use App\Services\Ops\OpsRoutines;
@@ -74,6 +75,8 @@ new #[Layout('components.layouts.app')] class extends Component
             }
             foreach ((array) ($d['anomalies'] ?? []) as $a) {
                 if (is_array($a) && isset($a['level'])) {
+                    // 「경매장 1곳」처럼 어디인지 없는 수집 경고에는 같은 응답의 상태 줄에서 경매장 이름 · 마지막 완료를 붙인다 (jin 12-04)
+                    $a = OpsAnomalyMemory::withCrawlDetail($a, (array) ($d['health'] ?? []));
                     $anomalies[] = $a + ['site' => $s['site']['name'], 'site_key' => $key, 'site_kind' => $s['site']['kind'] ?? 'erp'];
                 }
             }
@@ -104,6 +107,8 @@ new #[Layout('components.layouts.app')] class extends Component
             $anomalies[] = ['level' => 2, 'kind' => '서버 밖 루틴', 'count' => count($stale), 'text' => '멈춤·실패 — '.implode(', ', array_column($stale, 'label')), 'site' => '루틴', 'site_key' => '', 'site_kind' => 'etc'];
         }
         usort($anomalies, fn ($a, $b) => $b['level'] <=> $a['level']);
+        // 🧠 며칠째 떠 있는지 · 사라진 것은 하루 동안 「해결됨」 (jin 12-04 «매일 떠 있으니 헷갈리네»). 응답 없는 사이트의 경고는 해결로 치지 않는다.
+        [$anomalies, $resolved] = OpsAnomalyMemory::track($anomalies, array_values(array_map(fn ($s) => $s['site']['key'], array_filter($sites, fn ($s) => $s['ok']))));
         ksort($routines);
 
         // 📨 텔레그램 사본(11-16) — 사이트별 사본을 합쳐 최신순
@@ -157,6 +162,7 @@ new #[Layout('components.layouts.app')] class extends Component
             ],
             'anomalies' => $anomalies,
             'shownAnomalies' => $this->siteFilter === '' ? $anomalies : array_values(array_filter($anomalies, fn ($a) => $a['site_key'] === $this->siteFilter)),
+            'shownResolved' => $this->siteFilter === '' ? $resolved : array_values(array_filter($resolved, fn ($a) => $a['site_key'] === $this->siteFilter)),
             'routines' => $routines,
             'routineTable' => OpsRoutines::rows($sites),
             'manualRows' => $manualRows,
@@ -373,12 +379,27 @@ new #[Layout('components.layouts.app')] class extends Component
                             <span style="padding: 2px 8px; border-radius: 999px; font-weight: 700; color: #0b0f1a; background: {{ $a['site_kind'] === 'board' ? '#c4a8ff' : ($a['site_kind'] === 'erp' ? '#7fe7ff' : '#e0c27a') }}">{{ $a['site'] }}</span>
                             <span style="color: {{ $lvColor[$a['level']] ?? '#9cc3e0' }}">{{ $lvName[$a['level']] ?? '' }}</span>
                             <span style="color: #a98d80">{{ $a['kind'] }}</span>
+                            @php($sinceDays = isset($a['since']) ? (int) \Carbon\Carbon::parse($a['since'])->startOfDay()->diffInDays(now()->startOfDay()) : 0)
+                            @if($sinceDays >= 1)
+                                <span style="color: #c9a48f" data-ops-since>· {{ \Carbon\Carbon::parse($a['since'])->format('m/d') }}부터 {{ $sinceDays + 1 }}일째</span>
+                            @endif
                         </div>
                         <span style="font-size: 12px; color: #f3e3da">{{ $a['text'] }}</span>
                     </div>
                 @empty
                     <span style="font-size: 12px; color: #3dffaa">이상 없음</span>
                 @endforelse
+                {{-- ✔ 해결됨 — 어제까지 떠 있다가 사라진 경고를 하루 동안 보여 준다 (jin 12-04) --}}
+                @foreach($shownResolved as $r)
+                    <div style="display: flex; flex-direction: column; gap: 2px; border-top: 1px solid rgba(61,255,170,.22); padding-top: 8px" data-ops-resolved>
+                        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px">
+                            <span style="padding: 2px 8px; border-radius: 999px; font-weight: 700; color: #0b0f1a; background: #3dffaa">해결됨</span>
+                            <span style="color: #9be8c8">{{ $r['site'] }}</span>
+                            <span style="color: #7fb9a2">{{ $r['kind'] }} · {{ \Carbon\Carbon::parse($r['resolved_at'])->format('m/d H:i') }} 에 사라짐 ({{ \Carbon\Carbon::parse($r['first'])->format('m/d') }}부터 떠 있었음)</span>
+                        </div>
+                        <span style="font-size: 12px; color: #8fa89e">{{ $r['text'] }}</span>
+                    </div>
+                @endforeach
             </div>
 
                     {{-- 세컨드 브레인 (3단계, jin 11-12) — 개발 PC 의 ops:brain-sync --push 가 올린 목록. 지도는 브라우저에서만 그린다(서버 무관). 끌면 전체가 3D 로 돌고, 구를 누르면 목록 --}}

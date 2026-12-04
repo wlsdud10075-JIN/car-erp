@@ -221,10 +221,19 @@ class OpsSummary
 
         // ③ 미수 스냅샷 하루 급변
         if (Schema::hasTable('cash_snapshots')) {
-            $last = DB::table('cash_snapshots')->orderByDesc('snapshot_date')->limit(2)->get(['snapshot_date', 'receivable_krw']);
-            if ($last->count() === 2) {
+            $last = DB::table('cash_snapshots')->orderByDesc('snapshot_date')->limit(3)->get(['snapshot_date', 'receivable_krw']);
+            if ($last->count() >= 2) {
                 $diff = (int) $last[0]->receivable_krw - (int) $last[1]->receivable_krw;
-                if (abs($diff) >= self::RECEIVABLE_JUMP_KRW) {
+                // 🔁 2026-12-04 (jin «튄 금액이 변경됐다고 표시해 줘야 알 수 있지 않을까») — 바로 앞 기록에서 크게 **늘었다가** 이번에 크게 줄었으면
+                //    오입력이 바로잡힌 것이다. 「긴급 급변」으로 한 번 더 띄우지 않고 「참고 · 정정됨」으로 알린다.
+                //    앞에서 늘지 않았는데 줄어든 것(큰 미수가 지워진 경우 포함)은 종전대로 긴급이다.
+                $prevDiff = $last->count() === 3 ? (int) $last[1]->receivable_krw - (int) $last[2]->receivable_krw : 0;
+                $eok = fn (int $krw) => number_format(abs($krw) / 100_000_000, 1).'억';
+                if ($diff <= -self::RECEIVABLE_JUMP_KRW && $prevDiff >= self::RECEIVABLE_JUMP_KRW) {
+                    $a[] = ['level' => 1, 'kind' => '미수 급변 정정됨', 'count' => 1,
+                        'text' => $last[1]->snapshot_date.' 에 +'.$eok($prevDiff).' 튀었던 미수가 '.$last[0]->snapshot_date.' 에 −'.$eok($diff)
+                            .' 줄어 '.$eok((int) $last[0]->receivable_krw).'으로 돌아옴 — 오입력이 바로잡힌 것으로 보임(튀기 전 '.$eok((int) $last[2]->receivable_krw).')'];
+                } elseif (abs($diff) >= self::RECEIVABLE_JUMP_KRW) {
                     $a[] = ['level' => 3, 'kind' => '미수 하루 급변', 'count' => 1,
                         'text' => $last[1]->snapshot_date.' → '.$last[0]->snapshot_date.' 미수 '.($diff > 0 ? '+' : '−').number_format(abs($diff) / 100_000_000, 1).'억 — 오입력·정정부터 확인'
                             .($diff > 0 ? self::jumpSuspects((string) $last[1]->snapshot_date) : '')];

@@ -11,6 +11,7 @@ use App\Models\DailyExchangeRate;
 use App\Models\Setting;
 use App\Models\User;
 use App\Models\Vehicle;
+use App\Services\Ops\OpsAnomalyMemory;
 use App\Services\Ops\OpsHub;
 use App\Services\Ops\OpsRoutines;
 use App\Services\Ops\OpsSignature;
@@ -258,6 +259,81 @@ class OpsControlCenterTest extends TestCase
         $this->assertStringNotContainsString('01버3412', collect(OpsSummary::anomalies())->firstWhere('kind', '미수 하루 급변')['text']);
     }
 
+    /** 🔁 jin 2026-12-04 «튄 금액이 변경됐다고 표시해 줘야» — 늘었다가 돌아온 감소는 긴급이 아니라 「참고 · 정정됨」. 앞에서 안 늘었는데 줄면 종전대로 긴급. */
+    public function test_a_drop_right_after_a_spike_is_reported_as_corrected_not_urgent(): void
+    {
+        $snap = fn (int $daysAgo, int $krw) => ['snapshot_date' => now()->subDays($daysAgo)->toDateString(), 'receivable_krw' => $krw, 'created_at' => now(), 'updated_at' => now()];
+        DB::table('cash_snapshots')->insert([$snap(2, 5_560_000_000), $snap(1, 22_670_000_000), $snap(0, 5_220_000_000)]);
+
+        $all = collect(OpsSummary::anomalies());
+        $this->assertNull($all->firstWhere('kind', '미수 하루 급변'), '정정으로 돌아온 것은 긴급으로 다시 띄우지 않는다');
+        $hit = $all->firstWhere('kind', '미수 급변 정정됨');
+        $this->assertSame(1, $hit['level']);
+        $this->assertStringContainsString('+171.1억 튀었던', $hit['text']);
+        $this->assertStringContainsString('−174.5억 줄어 52.2억으로 돌아옴', $hit['text']);
+        $this->assertStringContainsString('튀기 전 55.6억', $hit['text']);
+
+        // 앞에서 늘지 않았는데 크게 줄었다 — 큰 미수가 지워졌을 수도 있다. 긴급 그대로.
+        DB::table('cash_snapshots')->where('snapshot_date', now()->subDays(2)->toDateString())->update(['receivable_krw' => 22_000_000_000]);
+        $all = collect(OpsSummary::anomalies());
+        $this->assertNull($all->firstWhere('kind', '미수 급변 정정됨'));
+        $this->assertSame(3, $all->firstWhere('kind', '미수 하루 급변')['level']);
+    }
+
+    /** 🧠 jin 2026-12-04 «매일 떠 있으니 헷갈리네 … 해결되거나 어떻게 변경됐다 보여야» — 며칠째인지 · 사라지면 하루 동안 「해결됨」 · 응답 없는 사이트는 해결로 안 친다. */
+    public function test_anomaly_memory_counts_days_and_reports_resolved_ones(): void
+    {
+        $crawl = ['level' => 2, 'kind' => '크롤 실패', 'text' => '경매장 1곳의 최근 크롤이 실패로 끝났습니다', 'site' => 'ssancar.com', 'site_key' => 'ssancar-com', 'site_kind' => 'etc'];
+        $jump = ['level' => 3, 'kind' => '미수 하루 급변', 'text' => '미수 +71억', 'site' => 'heymanerp', 'site_key' => 'heyman-erp', 'site_kind' => 'erp'];
+        $ok = ['ssancar-com', 'heyman-erp'];
+
+        $this->travelTo('2026-12-01 09:00:00');
+        [$now, $resolved] = OpsAnomalyMemory::track([$crawl, $jump], $ok);
+        $this->assertSame('2026-12-01', $now[0]['since']);
+        $this->assertSame([], $resolved);
+
+        // 사흘 뒤 — 수집 경고는 그대로(처음 본 날 유지), 미수 경고는 사라짐 → 해결됨
+        $this->travelTo('2026-12-04 10:00:00');
+        [$now, $resolved] = OpsAnomalyMemory::track([$crawl], $ok);
+        $this->assertSame('2026-12-01', $now[0]['since']);
+        $this->assertCount(1, $resolved);
+        $this->assertSame('미수 하루 급변', $resolved[0]['kind']);
+        $this->assertSame('2026-12-04 10:00:00', $resolved[0]['resolved_at']);
+
+        // 사이트가 응답하지 않으면 그 사이트 경고는 「해결」이 아니다
+        [, $resolved] = OpsAnomalyMemory::track([], ['heyman-erp']);
+        $this->assertSame(['미수 하루 급변'], array_column($resolved, 'kind'));
+        // 응답이 돌아왔고 경고가 없다 → 그때 해결
+        [, $resolved] = OpsAnomalyMemory::track([], $ok);
+        $this->assertEqualsCanonicalizing(['미수 하루 급변', '크롤 실패'], array_column($resolved, 'kind'));
+
+        // 하루가 지나면 「해결됨」에서 내려간다 · 다시 생기면 그날부터 새로 센다
+        $this->travelTo('2026-12-05 10:30:00');
+        [$now, $resolved] = OpsAnomalyMemory::track([$crawl], $ok);
+        $this->assertSame('2026-12-05', $now[0]['since']);
+        $this->assertSame([], $resolved);
+    }
+
+    public function test_crawl_anomaly_names_the_auction_house_from_health_rows(): void
+    {
+        $health = [
+            ['key' => 'crawl:glovis', 'ok' => true, 'detail' => '마지막 완료 2026-12-03 18:30:04 · 최근 작업 done 1231대'],
+            ['key' => 'crawl:skrent', 'ok' => false, 'detail' => '마지막 완료 2026-11-24 08:00:21 · 최근 작업 error 0대'],
+            ['key' => 'publish_cron', 'ok' => false, 'detail' => '다른 종류'],
+        ];
+        $a = OpsAnomalyMemory::withCrawlDetail(['level' => 2, 'kind' => '크롤 멈춤', 'text' => '경매장 1곳이 8일 넘게 완료된 크롤이 없습니다'], $health);
+        $this->assertStringContainsString('SK렌터카 — 마지막 완료 2026-11-24 08:00:21', $a['text']);
+        $this->assertStringNotContainsString('글로비스', $a['text']);
+        $this->assertStringNotContainsString('다른 종류', $a['text']);
+
+        // 상대가 이미 이름을 실은 문구에는 덧붙이지 않는다
+        $named = ['level' => 1, 'kind' => '크롤 실패', 'text' => 'SK렌터카 — 12-01(화) 08:00 실패(로그인실패) · 복구함 · 다음 수집 12-07(월) 10:00에 확인'];
+        $this->assertSame($named, OpsAnomalyMemory::withCrawlDetail($named, $health));
+
+        $other = ['level' => 3, 'kind' => '미수 하루 급변', 'text' => '그대로'];
+        $this->assertSame($other, OpsAnomalyMemory::withCrawlDetail($other, $health));
+    }
+
     /** 📊 jin 2026-12-03 «알림톡 얼마나 보내는지 회사별 숫자를» — 7일 날짜별(없는 날 0) · 오늘 많이 나간 알림(후속본은 원래 이름으로 합침) · 보낸 것만 센다. */
     public function test_links_carry_alimtalk_volume_by_day_and_top_templates(): void
     {
@@ -373,6 +449,17 @@ class OpsControlCenterTest extends TestCase
 
         $c = Volt::actingAs($jin)->test('admin.control')->call('pickSite', 'heyman-erp');
         $this->assertSame('heyman-erp', $c->get('siteFilter'));
+
+        // 🧠 며칠째 · 해결됨 (jin 12-04) — 어제 처음 본 「버전 어긋남」은 「2일째」, 기억에만 있고 지금 없는 경고는 「해결됨」으로 보인다.
+        $mem = Cache::get(OpsAnomalyMemory::CACHE_KEY);
+        $sig = collect(array_keys($mem))->first(fn ($k) => str_ends_with($k, '|버전 어긋남'));
+        $mem[$sig]['first'] = now()->subDay()->toDateString();
+        $mem['|루틴|지나간 경고'] = ['first' => now()->subDays(3)->toDateString(), 'last' => now()->subDay()->toDateString(), 'site' => '루틴', 'site_key' => '', 'site_kind' => 'etc', 'kind' => '지나간 경고', 'level' => 2, 'text' => '어제까지 있던 문구'];
+        Cache::forever(OpsAnomalyMemory::CACHE_KEY, $mem);
+        $html = Volt::actingAs($jin)->test('admin.control')->html();
+        $this->assertStringContainsString('부터 2일째', $html);
+        $this->assertStringContainsString('data-ops-resolved', $html);
+        $this->assertStringContainsString('어제까지 있던 문구', $html);
     }
 
     public function test_every_scheduled_command_has_a_korean_routine_label(): void
