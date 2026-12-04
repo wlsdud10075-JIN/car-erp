@@ -248,6 +248,8 @@ Route::middleware(['auth', 'verified', 'admin'])->prefix('admin')->name('admin.'
 Route::middleware(['auth', 'verified', 'super-admin'])->prefix('admin')->name('admin.')->group(function () {
     // 알림톡 안내 카탈로그 (2026-07-23) — 누가·언제·어떤 내용을 받는지 한눈에 (읽기 전용).
     Volt::route('alimtalk-catalog', 'admin.alimtalk-catalog.index')->name('alimtalk-catalog.index');
+    // 🤖 AI 조회 로그 (jin 2026-12-04) — 개인 AI 커넥터로 누가 · 언제 · 무엇을 물었고 답이 됐나. 시스템관리자 전용(질문 글이 남는다).
+    Volt::route('ai-connector-logs', 'admin.ai-connector-logs.index')->name('ai-connector-logs.index');
 });
 
 // 📖 업무 가이드 (jin 2026-11-13) — 로그인한 전 직원. 본문·그림은 resources/guides 에서 컨트롤러가 내보낸다(public 아님).

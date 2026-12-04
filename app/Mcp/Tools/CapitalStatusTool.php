@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\Tools\Concerns\AsksQuestion;
 use App\Services\AiConnector\FinanceQueries;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
@@ -25,6 +26,8 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 #[IsOpenWorld(false)]
 class CapitalStatusTool extends Tool
 {
+    use AsksQuestion;
+
     /** ERP 에서 그 화면을 볼 수 있는 사람에게만 도구 목록에 보인다(그 밖의 사람에게는 이런 도구가 있다는 것도 알리지 않는다). */
     public function shouldRegister(Request $request): bool
     {
@@ -42,6 +45,6 @@ class CapitalStatusTool extends Tool
 
     public function schema(JsonSchema $schema): array
     {
-        return [];
+        return [] + $this->questionField($schema);
     }
 }

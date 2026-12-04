@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\Tools\Concerns\AsksQuestion;
 use App\Services\AiConnector\UserQueries;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
@@ -25,6 +26,8 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 #[IsOpenWorld(false)]
 class UsersListTool extends Tool
 {
+    use AsksQuestion;
+
     public function handle(Request $request, UserQueries $queries): ResponseFactory
     {
         $data = $queries->list($request->user());
@@ -34,6 +37,6 @@ class UsersListTool extends Tool
 
     public function schema(JsonSchema $schema): array
     {
-        return [];
+        return [] + $this->questionField($schema);
     }
 }

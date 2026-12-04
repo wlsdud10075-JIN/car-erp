@@ -101,7 +101,7 @@ class AlimtalkReceivableStatus extends Command
         return $denominator > 0 ? ' ('.round($part / $denominator * 100, 1).'%)' : '';
     }
 
-    /** 템플릿 변수 산정(테스트 재사용). 전부 현재 시점 잔액 — 기간 개념 없음. */
+    /** 템플릿 변수 산정(테스트 재사용). 전부 현재 시점 잔액 — 기간 개념 없음. 🧾 기준을 바꾸면 `AlimtalkTemplates::BASIS` 의 설명도 같이 고친다. */
     public static function buildVars(): array
     {
         [$totalSale, $targetCount] = self::shareBase();

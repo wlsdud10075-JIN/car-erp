@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\Tools\Concerns\AsksQuestion;
 use App\Services\AiConnector\ReceivableQueries;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
@@ -25,6 +26,8 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 #[IsOpenWorld(false)]
 class ReceivablesChangesTool extends Tool
 {
+    use AsksQuestion;
+
     public function handle(Request $request, ReceivableQueries $queries): ResponseFactory
     {
         $data = $queries->changes($request->user(), (int) $request->get('days', 7), (string) $request->get('scope', 'mine'));
@@ -38,6 +41,6 @@ class ReceivablesChangesTool extends Tool
             'days' => $schema->integer()->default(7)->description('오늘부터 며칠 전까지 볼지(1~31).'),
             'scope' => $schema->string()->enum(['mine', 'all'])->default('mine')
                 ->description('mine = 내 담당 범위(기본). all = 회사 전체 — 채권관리 화면을 볼 수 있는 사람에게만.'),
-        ];
+        ] + $this->questionField($schema);
     }
 }

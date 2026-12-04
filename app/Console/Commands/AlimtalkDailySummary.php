@@ -75,7 +75,7 @@ class AlimtalkDailySummary extends Command
         }
     }
 
-    /** 템플릿 변수 산정(테스트 재사용). 매출=이번달 / 진행 현황=현재 시점(기간 무관). */
+    /** 템플릿 변수 산정(테스트 재사용). 매출=이번달 / 진행 현황=현재 시점(기간 무관). 🧾 기준을 바꾸면 `AlimtalkTemplates::BASIS` 의 설명도 같이 고친다. */
     public static function buildVars(): array
     {
         $monthStart = now()->startOfMonth()->toDateString();

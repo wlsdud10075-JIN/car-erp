@@ -340,6 +340,12 @@ new #[Layout('components.layouts.app')] class extends Component
                                                 <span data-alimtalk-top style="color: #c9dcee">오늘 많이 나간 알림 — {{ collect($d['links']['alimtalk_top_today'])->map(fn ($t) => $t['name'].' '.number_format($t['count']))->implode(' · ') }}</span>
                                             @endif
                                         @endif
+                                        {{-- 🤖 개인 AI 커넥터(jin 2026-12-04) — 7일 조회 건수 · 사용자 수 · 답 못 한 질문. 꺼진 회사 · 옛 서버는 키가 없어 안 그린다. --}}
+                                        @if(is_array($d['links']['ai_connector'] ?? null))
+                                            @php($aiC = $d['links']['ai_connector'])
+                                            @php($aiOpen = (int) ($aiC['open_gap'] ?? 0) + (int) ($aiC['open_thrash'] ?? 0))
+                                            <span data-ai-connector style="color: {{ $aiOpen > 0 ? '#ffcf86' : '#c9dcee' }}">AI 조회 오늘 {{ number_format((int) ($aiC['today'] ?? 0)) }}건 · 7일 {{ number_format(array_sum(array_column((array) ($aiC['days'] ?? []), 'count'))) }}건 · 쓴 사람 {{ (int) ($aiC['users_7d'] ?? 0) }}명 · 답 못 한 질문 {{ $aiOpen }}건</span>
+                                        @endif
                                         @foreach((array) ($d['health'] ?? []) as $h)
                                             <span style="color: {{ ($h['ok'] ?? true) ? '#9cc3e0' : '#ffcf86' }}">{{ ($h['ok'] ?? true) ? '✓' : '✗' }} {{ __('health.item.'.$h['key']) !== 'health.item.'.$h['key'] ? __('health.item.'.$h['key']) : $h['key'] }} — {{ $h['detail'] }}</span>
                                         @endforeach

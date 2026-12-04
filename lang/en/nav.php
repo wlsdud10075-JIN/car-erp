@@ -44,6 +44,7 @@ return [
         'audit_logs' => 'Audit Logs',
         'alimtalk_logs' => 'Alimtalk Logs',
         'alimtalk_catalog' => 'Alimtalk Guide',
+        'ai_connector_logs' => 'AI Query Logs',
         'mail_logs' => 'Mail Send Logs',
     ],
 
@@ -59,6 +60,7 @@ return [
         'audit_logs' => 'Audit Logs',
         'alimtalk_logs' => 'Alimtalk Logs',
         'alimtalk_catalog' => 'Alimtalk Guide',
+        'ai_connector_logs' => 'AI Query Logs',
         'mail_logs' => 'Mail Send Logs',
         'erp_dashboard' => 'ERP Dashboard',
         'vehicles' => 'Vehicles',

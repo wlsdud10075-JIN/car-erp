@@ -638,14 +638,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     {
         $ids = $this->scopeIds();
 
-        $counts = Vehicle::query()
-            ->whereNull('deleted_at')
-            ->when($ids !== null, fn ($q) => $q->whereIn('salesman_id', $ids))
-            ->where('cancel_status', Vehicle::CANCEL_NONE)   // 매입취소 제외 — 파이프라인 오염 방지 (jin 2026-07-18)
-            ->selectRaw('progress_status_cache, COUNT(*) as cnt')
-            ->groupBy('progress_status_cache')
-            ->pluck('cnt', 'progress_status_cache')
-            ->toArray();
+        $counts = $this->data()->progressCounts($ids);   // 쿼리는 WorkDashboardData 한 곳(AI 커넥터 도구와 같이 쓴다)
 
         // 🚫 「매입중」을 넓히지 않는다 — 이 표는 **분포**다(어느 단계에 몇 대). 넓히면 한 차가
         //    「선적완료」이면서 「매입중」이 되어 단계 합이 총 대수를 넘는다(jin 2026-09-10 결정).

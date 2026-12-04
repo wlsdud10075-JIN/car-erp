@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\Tools\Concerns\AsksQuestion;
 use App\Services\AiConnector\GuideQueries;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
@@ -25,6 +26,8 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 #[IsOpenWorld(false)]
 class GuideSearchTool extends Tool
 {
+    use AsksQuestion;
+
     public function handle(Request $request, GuideQueries $queries): ResponseFactory
     {
         $data = $queries->search($request->user(), (string) $request->get('query', ''), (int) $request->get('limit', 4));
@@ -37,6 +40,6 @@ class GuideSearchTool extends Tool
         return [
             'query' => $schema->string()->required()->description('찾을 말 — 한국어 핵심 단어 1~4개. 비우면 볼 수 있는 자료 제목 목록을 줍니다.'),
             'limit' => $schema->integer()->default(4)->description('자료를 몇 건까지 받을지(1~8).'),
-        ];
+        ] + $this->questionField($schema);
     }
 }

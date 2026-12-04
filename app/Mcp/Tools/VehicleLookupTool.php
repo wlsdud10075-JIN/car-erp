@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\Tools\Concerns\AsksQuestion;
 use App\Services\AiConnector\ReceivableQueries;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
@@ -25,6 +26,8 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 #[IsOpenWorld(false)]
 class VehicleLookupTool extends Tool
 {
+    use AsksQuestion;
+
     public function handle(Request $request, ReceivableQueries $queries): ResponseFactory
     {
         $data = $queries->vehicles($request->user(), (string) $request->get('plate', ''));
@@ -36,6 +39,6 @@ class VehicleLookupTool extends Tool
     {
         return [
             'plate' => $schema->string()->required()->description('차량번호 전체 또는 일부(3글자 이상). 예: 12가3456 · 3456'),
-        ];
+        ] + $this->questionField($schema);
     }
 }

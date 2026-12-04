@@ -2,34 +2,49 @@
 
 namespace Tests\Feature;
 
+use App\Console\Commands\AlimtalkWeeklySummary;
 use App\Exceptions\ViewerReadOnlyException;
 use App\Http\Middleware\AiConnectorRequest;
 use App\Mcp\Servers\ErpServer;
+use App\Mcp\Tools\AlimtalkGuideTool;
 use App\Mcp\Tools\CapitalStatusTool;
 use App\Mcp\Tools\GuideSearchTool;
 use App\Mcp\Tools\MyAccountTool;
 use App\Mcp\Tools\PayoutBatchesTool;
 use App\Mcp\Tools\ReceivablesChangesTool;
 use App\Mcp\Tools\ReceivablesSummaryTool;
+use App\Mcp\Tools\SalesByBuyerTool;
+use App\Mcp\Tools\SalesMonthlyTool;
+use App\Mcp\Tools\StockStatusTool;
 use App\Mcp\Tools\UsersListTool;
 use App\Mcp\Tools\VehicleLookupTool;
 use App\Models\AuditLog;
 use App\Models\Buyer;
 use App\Models\CashSnapshot;
+use App\Models\Country;
 use App\Models\FinalPayment;
+use App\Models\Port;
 use App\Models\Salesman;
 use App\Models\Setting;
+use App\Models\Settlement;
 use App\Models\SettlementPayoutBatch;
 use App\Models\User;
 use App\Models\Vehicle;
+use App\Services\AiConnector\AlimtalkQueries;
+use App\Services\AiConnector\CallLog;
 use App\Services\AiConnector\FinanceQueries;
+use App\Services\AiConnector\SalesQueries;
+use App\Services\AiConnector\StatsQueries;
+use App\Services\Ops\OpsSummary;
 use App\Support\AiConnector;
+use App\Support\AlimtalkTemplates;
 use App\Support\ViewerGuard;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
+use Laravel\Passport\Passport;
 use Livewire\Volt\Volt;
 use phpseclib4\Crypt\RSA;
 use Tests\TestCase;
@@ -369,6 +384,357 @@ class AiConnectorTest extends TestCase
         $this->assertStringContainsString('top@example.com', $box);
         $this->assertStringContainsString(__('nav.permission.admin'), $box);
         $this->assertStringContainsString(__('common.ai_connector_consent_warning'), $box);
+    }
+
+    /** 📝 결과 판정 — 답함 · 빈 결과 · 권한 없음 · 오류 · 답 못 함. 요약에 조회된 값(금액 · 이름)이 들어가지 않는다. */
+    public function test_call_outcome_is_judged_without_keeping_the_data(): void
+    {
+        $rpc = fn (array $sc) => ['jsonrpc' => '2.0', 'id' => 1, 'result' => ['content' => [], 'structuredContent' => $sc]];
+
+        $this->assertSame(['status' => 'ok', 'result_count' => 2, 'result_summary' => '찾은 자료: 선적요청 · 채권관리'],
+            CallLog::judge('guide_search', $rpc(['results' => [['title' => '선적요청', 'text' => '본문'], ['title' => '채권관리', 'text' => '본문']]])));
+        $this->assertSame('empty', CallLog::judge('guide_search', $rpc(['results' => []]))['status']);
+        $this->assertSame('empty', CallLog::judge('vehicle_lookup', $rpc(['vehicles' => [], 'note' => '맞는 차가 없거나 …']))['status']);
+        $this->assertSame('denied', CallLog::judge('capital_status', $rpc(['error' => '자금 현황을 볼 권한이 없습니다.']))['status']);
+        $this->assertSame('error', CallLog::judge('vehicle_lookup', $rpc(['error' => '차량번호를 3글자 이상 넣어 주세요.']))['status']);
+        $this->assertSame('empty', CallLog::judge('capital_status', $rpc(['note' => '입력된 통장 마감잔액이 없어 …']))['status']);
+        $this->assertSame('gap', CallLog::judge('report_unanswered', $rpc(['recorded' => true]))['status']);
+        $this->assertSame('error', CallLog::judge('guide_search', ['jsonrpc' => '2.0', 'id' => 1, 'error' => ['code' => -32602, 'message' => 'Tool not found']])['status']);
+        $this->assertSame('error', CallLog::judge('guide_search', null)['status']);
+
+        // 표 자료 — 건수만. 차량번호 · 바이어 · 금액은 요약에 없다
+        $out = CallLog::judge('receivables_summary', $rpc(['vehicle_count' => 3, 'unpaid_krw' => 987_654_321, 'by_buyer' => [['buyer' => 'NA SECRET BUYER']], 'top_vehicles' => [['vehicle' => '가상22나2222']]]));
+        $this->assertSame(['status' => 'ok', 'result_count' => 3, 'result_summary' => '3건'], $out);
+    }
+
+    /** 🙋 실제 주소로 부르면 — 질문이 따로 남고, 결과가 판정돼 적힌다. 「답 못 함」 신고는 로그 화면 · 관제 요약이 잡고, 처리하면 빠진다. */
+    public function test_calls_through_the_real_route_keep_the_question_and_feed_the_control_center(): void
+    {
+        $this->pilot($this->finance);
+        Passport::actingAs($this->finance, [], 'api');
+        $call = fn (string $tool, array $args) => $this->postJson('/mcp/erp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $tool, 'arguments' => $args]]);
+
+        $call('guide_search', ['query' => '선적요청', 'question' => '선적요청은 어디서 해?'])->assertOk();
+        $row = DB::table('ai_connector_calls')->where('tool', 'guide_search')->first();
+        $this->assertSame('선적요청은 어디서 해?', $row->question);
+        $this->assertStringNotContainsString('어디서', (string) $row->arguments);   // 질문은 인자 칸에 두 번 적지 않는다
+        $this->assertStringContainsString('선적요청', (string) $row->arguments);
+        $this->assertContains($row->status, ['ok', 'empty']);
+        $this->assertNotNull($row->duration_ms);
+        $this->assertFalse(ViewerGuard::$forceReadOnly);
+
+        // 관리자 대시보드를 못 보는 사람에게는 월별 판매 통계 도구가 없다(오류로 적힌다)
+        $call('sales_monthly', ['question' => '이번 달 몇 대 팔았어?']);
+        $this->assertSame('error', DB::table('ai_connector_calls')->where('tool', 'sales_monthly')->value('status'));
+
+        // 아직 답 못 한 질문이 없다 → 관제 요약에 줄이 없다
+        $this->assertSame([], CallLog::unanswered());
+        $this->assertNotContains('AI 조회', array_column(OpsSummary::anomalies(), 'kind'));
+
+        // AI 가 「맞는 도구가 없다」고 알림 → 답 못 한 질문 1건
+        $call('report_unanswered', ['question' => 'NA SECRET BUYER 이번 달 선적 일정 알려 줘', 'needed' => '월별 선적 일정'])->assertOk()->assertSee('recorded');
+        $this->assertSame('gap', DB::table('ai_connector_calls')->where('tool', 'report_unanswered')->value('status'));
+        // 가이드만 연달아 3번 → 「헤맨 것」 한 묶음
+        foreach (['월별 매출', '판매 통계', '대시보드'] as $q) {
+            $call('guide_search', ['query' => $q, 'question' => '월별 매출 보여 줘']);
+        }
+        // 서로 다른 가이드 질문을 연달아 한 것은 헤맨 것이 아니다(정상 사용)
+        foreach (['정산 예외는 뭐야?', '채권관리는 어디 있어?', '말소는 어떻게 해?'] as $q) {
+            $call('guide_search', ['query' => '가이드', 'question' => $q]);
+        }
+        $open = CallLog::unanswered();
+        $this->assertSame(['gap', 'thrash'], collect($open)->pluck('type')->sort()->values()->all());
+        $thrash = collect($open)->firstWhere('type', 'thrash');
+        $this->assertCount(3, $thrash['ids']);   // 질문이 다른 앞의 「선적요청」 · 뒤의 정상 질문 3개는 묶음에 안 들어간다
+        $this->assertStringContainsString('월별 매출', $thrash['detail']);
+
+        // 관제 요약 — 건수는 실리고, 질문 글(바이어 이름)은 밖으로 나가지 않는다
+        $line = collect(OpsSummary::anomalies())->firstWhere('kind', 'AI 조회');
+        $this->assertSame(2, $line['count']);
+        $this->assertSame(2, $line['level']);   // AI 가 직접 알린 것이 있으면 주의
+        $ops = json_encode([$line, OpsSummary::links()['ai_connector']], JSON_UNESCAPED_UNICODE);
+        $this->assertStringNotContainsString('NA SECRET', $ops);
+        $this->assertStringNotContainsString('선적 일정', $ops);
+        $this->assertSame(1, OpsSummary::links()['ai_connector']['open_gap']);
+        $this->assertSame(1, OpsSummary::links()['ai_connector']['users_7d']);
+
+        // 로그 화면 — 시스템관리자만. 질문 · 결과가 보이고, [처리함]을 누르면 관제 줄이 빠진다
+        $super = User::factory()->create(['permission' => 'super', 'role' => '관리', 'email_verified_at' => now()]);
+        $admin = User::factory()->create(['permission' => 'admin', 'role' => '관리', 'email_verified_at' => now()]);
+        $this->actingAs($admin, 'web')->get('/admin/ai-connector-logs')->assertForbidden();
+        $this->actingAs($super, 'web')->get('/admin/ai-connector-logs')->assertOk()
+            ->assertSee('선적요청은 어디서 해?')->assertSee('NA SECRET BUYER 이번 달 선적 일정 알려 줘')->assertSee('답 못 함 신고')->assertSee('가이드 반복');
+        $page = Volt::actingAs($super)->test('admin.ai-connector-logs.index');
+        foreach ($open as $o) {
+            $page->call('closeOpenItem', implode(',', $o['ids']));
+        }
+        $this->assertSame([], CallLog::unanswered());
+        $this->assertNotContains('AI 조회', array_column(OpsSummary::anomalies(), 'kind'));
+        $this->assertSame($super->id, (int) DB::table('ai_connector_calls')->where('tool', 'report_unanswered')->value('handled_by'));
+        // 상태 칩 — 「답 못 함」만
+        $page->call('chipClick', 'status', 'gap')->assertSee('NA SECRET BUYER 이번 달')->assertDontSee('선적요청은 어디서 해?');
+
+        // 꺼진 회사는 관제 요약에 아무것도 싣지 않는다
+        Setting::updateOrCreate(['key' => AiConnector::KEY_ENABLED], ['value' => '0', 'type' => 'boolean']);
+        $this->assertNull(OpsSummary::links()['ai_connector']);
+    }
+
+    /** 🔌 연결 현황 · [연결 끊기] — 토큰이 끊기고 감사로그가 남는다. */
+    public function test_log_screen_lists_connections_and_can_disconnect_one(): void
+    {
+        $this->pilot($this->finance);
+        $super = User::factory()->create(['permission' => 'super', 'role' => '관리', 'email_verified_at' => now()]);
+        $clientId = (string) Str::uuid();
+        DB::table('oauth_clients')->insert(['id' => $clientId, 'name' => 'ChatGPT', 'redirect_uris' => '[]', 'grant_types' => '[]', 'revoked' => false, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('oauth_access_tokens')->insert(['id' => 'tok-live', 'user_id' => $this->finance->id, 'client_id' => $clientId, 'revoked' => false, 'created_at' => now(), 'updated_at' => now()]);
+
+        $page = Volt::actingAs($super)->test('admin.ai-connector-logs.index')->assertSee($this->finance->name);
+        $this->assertSame(['ChatGPT'], array_column($page->instance()->connections, 'client'));
+        $page->call('disconnectUser', $this->finance->id);
+        $this->assertSame(1, (int) DB::table('oauth_access_tokens')->where('id', 'tok-live')->value('revoked'));
+        $this->assertSame(1, AuditLog::where('action', 'ai_connector_revoked')->where('auditable_id', $this->finance->id)->count());
+        $this->assertSame([], $page->instance()->connections);
+    }
+
+    /** 📊 월별 판매 통계 — 관리자 대시보드와 같은 숫자, 같은 권한(최고 · 시스템관리자). */
+    public function test_sales_monthly_matches_the_admin_dashboard_and_its_permission(): void
+    {
+        $admin = User::factory()->create(['permission' => 'admin', 'role' => '관리', 'email_verified_at' => now()]);
+        $manager = User::factory()->create(['permission' => 'manager', 'role' => '관리']);
+        $this->pilot($admin, $manager, $this->finance);
+        $year = (int) now()->year;
+        // 올해 판매 2대(외화 · 원화) + 매입취소 1대(대수에는 세고 금액에서는 뺀다 — 화면이 그렇다)
+        Vehicle::query()->update(['sale_date' => "{$year}-03-10", 'purchase_date' => "{$year}-02-01"]);
+        $krw = Vehicle::create(['vehicle_number' => '가상33다3333', 'sales_channel' => 'export', 'currency' => 'KRW', 'exchange_rate' => 1, 'dhl_request' => false,
+            'salesman_id' => $this->ga->id, 'sale_date' => "{$year}-03-20", 'sale_price' => 7_000_000, 'purchase_price' => 5_000_000]);
+        $cancelled = Vehicle::create(['vehicle_number' => '가상44라4444', 'sales_channel' => 'export', 'currency' => 'USD', 'exchange_rate' => 1400, 'dhl_request' => false,
+            'salesman_id' => $this->na->id, 'sale_date' => "{$year}-03-25", 'sale_price' => 99_999, 'purchase_price' => 5_000_000]);
+        Vehicle::whereKey($cancelled->id)->update(['cancel_status' => Vehicle::CANCEL_ACTIVE]);
+
+        $data = (new SalesQueries)->monthly($admin, $year);
+        $march = $data['months'][2];
+        $this->assertSame("{$year}-03", $march['month']);
+        $this->assertSame(4, $march['sale_count']);
+        $this->assertSame(10_000 * 1400 + 20_000 * 1400 + 7_000_000, $march['sales_krw']);
+        $this->assertSame(2, $data['months'][1]['purchase_count']);
+
+        // 관리자 대시보드와 같은 값
+        $chart = Volt::actingAs($admin)->test('admin.dashboard')->set('dateFrom', "{$year}-01-01")->set('dateTo', "{$year}-12-31")->instance()->monthlyChartData;
+        $this->assertSame($chart['counts']['sale'], array_column($data['months'], 'sale_count'));
+        $this->assertSame($chart['sales_krw'], array_column($data['months'], 'sales_krw'));
+        $this->assertSame($chart['counts']['purchase'], array_column($data['months'], 'purchase_count'));
+
+        // 도구 — 최고관리자에게만. 마진 · 회사이익은 싣지 않는다
+        ErpServer::actingAs($admin)->tool(SalesMonthlyTool::class, ['year' => $year])->assertOk()->assertSee('가상담당 가')->assertSee('E8E5F5')->assertSee((string) $march['sales_krw'])
+            ->assertDontSee('company_net')->assertDontSee('margin');
+        foreach ([$manager, $this->finance, $this->manager] as $u) {
+            $this->assertFalse($u->canViewAdminDashboard());
+            $this->assertArrayHasKey('error', (new SalesQueries)->monthly($u, $year));
+            ErpServer::actingAs($u)->tool(SalesMonthlyTool::class, ['year' => $year])->assertDontSee((string) $march['sales_krw']);
+        }
+        ErpServer::actingAs($admin)->tool(MyAccountTool::class)->assertSee('월별 판매 통계');
+        ErpServer::actingAs($manager)->tool(MyAccountTool::class)->assertDontSee('월별 판매 통계');
+    }
+
+    /**
+     * 📊 통계 도구 8개 (jin 2026-12-04 «원래 우리 역할대로 … 6 · 7 · 8 은 업무관리자 이상») —
+     * 권한은 화면 그대로 · 담당 범위가 비면 아무것도 안 보인다 · 숫자는 화면 · 알림톡 · 월별 판매 통계와 맞는다 · 실제 주소(읽기 전용 강제)에서도 돈다.
+     */
+    public function test_stats_tools_follow_screen_permissions_scope_and_shared_numbers(): void
+    {
+        $admin = User::factory()->create(['permission' => 'admin', 'role' => '관리', 'email_verified_at' => now()]);
+        $bizManager = User::factory()->create(['permission' => 'manager', 'role' => '관리', 'email_verified_at' => now()]);
+        $clearance = User::factory()->create(['permission' => 'user', 'role' => '수출통관', 'email_verified_at' => now()]);
+        $teamless = User::factory()->create(['permission' => 'user', 'role' => '관리', 'email_verified_at' => now()]);          // 담당 영업 0명
+        $unlinkedSales = User::factory()->create(['permission' => 'user', 'role' => '영업', 'email_verified_at' => now()]);    // Salesman 연결 없음
+        $q = new StatsQueries;
+        $year = (int) now()->year;
+        $today = now()->toDateString();
+
+        $country = Country::create(['name' => '가상국', 'code' => 'ZZZ']);
+        Buyer::where('name', 'GA DEMO BUYER')->update(['country_id' => $country->id]);
+        $port = Port::create(['type' => 'discharge', 'name' => 'DEMO PORT', 'is_active' => true]);
+        Vehicle::query()->update(['sale_date' => $today, 'purchase_date' => "{$year}-01-05", 'shipping_date' => $today]);
+        Vehicle::where('vehicle_number', '가상11가1111')->update(['discharge_port_id' => $port->id]);
+        $cancelled = Vehicle::create(['vehicle_number' => '가상55마5555', 'sales_channel' => 'export', 'currency' => 'USD', 'exchange_rate' => 1400, 'dhl_request' => false,
+            'salesman_id' => $this->na->id, 'sale_date' => $today, 'sale_price' => 99_999, 'purchase_price' => 3_000_000, 'purchase_date' => "{$year}-01-06"]);
+        Vehicle::whereKey($cancelled->id)->update(['cancel_status' => Vehicle::CANCEL_ACTIVE]);
+
+        // ── 6 · 8 바이어별 · 도착지별 — 합계가 월별 판매 통계와 맞는다. 업무관리자 이상만 ──
+        $monthlyTotal = (new SalesQueries)->monthly($admin, $year)['sales_krw_total'];
+        $this->assertSame(10_000 * 1400 + 20_000 * 1400, $monthlyTotal);
+        foreach ([$admin, $bizManager] as $u) {
+            $byBuyer = $q->salesByBuyer($u, $year);
+            $this->assertSame($monthlyTotal, $byBuyer['sales_krw_total']);
+            $this->assertSame($monthlyTotal, array_sum(array_column($byBuyer['by_buyer'], 'sales_krw')));
+            $this->assertSame(['NA SECRET BUYER', 'GA DEMO BUYER'], array_column($byBuyer['by_buyer'], 'buyer'));
+            $dest = $q->salesByDestination($u, $year, (int) now()->month);
+            $this->assertSame($monthlyTotal, $dest['sales_krw_total']);
+            $this->assertSame($monthlyTotal, array_sum(array_column($dest['by_country'], 'sales_krw')));
+            $this->assertSame($monthlyTotal, array_sum(array_column($dest['by_discharge_port'], 'sales_krw')));
+            $this->assertEqualsCanonicalizing(['가상국', '(국가 미입력)'], array_column($dest['by_country'], 'country'));
+            $this->assertEqualsCanonicalizing(['DEMO PORT', '(도착항 미입력)'], array_column($dest['by_discharge_port'], 'port'));
+            // ── 7 월별 매입 — 대수는 월별 판매 통계와 같은 값, 매입취소 차도 들어간다고 따로 알린다 ──
+            $purchase = $q->purchaseMonthly($u, $year);
+            $this->assertSame(3, $purchase['months'][0]['purchase_count']);
+            $this->assertSame(5_000_000 * 2 + 3_000_000, $purchase['purchase_krw_total']);
+            $this->assertSame(['count' => 1, 'purchase_krw' => 3_000_000], array_intersect_key($purchase['cancelled_in_total'], ['count' => 0, 'purchase_krw' => 0]));
+        }
+        $this->assertSame(array_column((new SalesQueries)->monthly($admin, $year)['months'], 'purchase_count'), array_column($q->purchaseMonthly($admin, $year)['months'], 'purchase_count'));
+        foreach ([$this->manager, $this->finance, $clearance] as $u) {
+            foreach ([$q->salesByBuyer($u), $q->salesByDestination($u), $q->purchaseMonthly($u)] as $out) {
+                $this->assertStringContainsString('권한', $out['error']);
+            }
+            ErpServer::actingAs($u)->tool(SalesByBuyerTool::class)->assertDontSee('NA SECRET BUYER');
+        }
+
+        // ── 2 주간 실적 — 주간현황 알림톡과 같은 숫자. 최고 · 시스템관리자만(업무관리자도 안 된다) ──
+        $weekly = $q->weekly($admin);
+        $vars = AlimtalkWeeklySummary::buildVars();
+        $this->assertSame($vars['판매건수'], number_format($weekly['sale_count']));
+        $this->assertSame($vars['매출액'], number_format($weekly['sales_krw']).'원');
+        $this->assertSame(3, $weekly['sale_count']);   // 알림톡은 매입취소 차도 센다 — basis 에 적어 둔 차이
+        $this->assertStringContainsString('▶ 가상담당 가: 1대 · 14,000,000원', $vars['담당자실적']);
+        $this->assertSame(0, $q->weekly($admin, 1)['sale_count']);
+        foreach ([$bizManager, $this->manager, $this->finance] as $u) {
+            $this->assertStringContainsString('권한', $q->weekly($u)['error']);
+        }
+
+        // ── 1 정산 현황 — 「정산 처리」 화면을 보는 사람. 실지급액 합은 정산 한 건씩 계산한 값의 합 ──
+        $s = Settlement::create(['vehicle_id' => Vehicle::where('vehicle_number', '가상11가1111')->value('id'), 'salesman_id' => $this->ga->id,
+            'settlement_type' => 'per_unit', 'per_unit_amount' => 100000, 'settlement_status' => 'pending', 'attributed_month' => now()->startOfMonth()->toDateString()]);
+        $thisMonth = now()->format('Y-m');
+        $prevMonth = now()->startOfMonth()->subMonth()->format('Y-m');
+        // 「이번 정산」 = 지금 진행 중인 회차 — 지난달 귀속분이 아직 승인 전이면 지난달
+        $current = $q->settlements($this->finance);
+        $this->assertSame($prevMonth, $current['month']);
+        $this->assertSame('월정산 제출 전', $current['cycle']['payout_batch']);
+        $this->assertSame($thisMonth.'-10 무렵', $current['cycle']['pay_due']);
+        $this->assertSame(0, $current['count_total']);
+        // 지난달 월정산이 승인되면 → 「이번 정산」은 이번 달 귀속분, 「지난 정산」은 방금 끝난 지난달
+        SettlementPayoutBatch::create(['month' => $prevMonth, 'kind' => SettlementPayoutBatch::KIND_MONTH, 'status' => SettlementPayoutBatch::STATUS_APPROVED,
+            'submitter_id' => $admin->id, 'submitter_rank' => 2, 'current_level' => 3, 'total_payout' => 0, 'settlement_count' => 0]);
+        $this->assertSame($prevMonth, $q->settlements($this->finance, null, 'previous')['month']);
+        $this->assertSame('월정산 승인 완료(지급됨)', $q->settlements($this->finance, null, 'previous')['cycle']['payout_batch']);
+        $settle = $q->settlements($this->finance);
+        $this->assertSame($thisMonth, $settle['month']);
+        $this->assertSame($thisMonth, $q->settlements($this->finance, $thisMonth, 'previous')['month']);   // 달을 직접 주면 그 달
+        $this->assertSame(1, $settle['count_total']);
+        $this->assertSame((int) $s->fresh()->actual_payout, $settle['payout_krw_total']);
+        $this->assertSame(1, $settle['by_status'][0]['count']);
+        $this->assertSame(0, $q->settlements($this->finance, now()->subMonths(3)->format('Y-m'))['count_total']);
+        $this->assertStringNotContainsString('가상담당', json_encode($settle, JSON_UNESCAPED_UNICODE));   // 사람별 금액은 싣지 않는다
+        $this->assertStringContainsString('권한', $q->settlements($clearance)['error']);
+        Setting::updateOrCreate(['key' => 'settlement_viewers'], ['value' => json_encode([$admin->id]), 'type' => 'string']);   // 지정에서 빠지면 재무도 못 본다
+        $this->assertStringContainsString('권한', $q->settlements($this->finance->fresh())['error']);
+        $this->assertArrayNotHasKey('error', $q->settlements($admin));
+        $this->assertSame(['count' => 0, 'payout_krw' => 0], $q->settlements($admin)['payout_excluded_salesman']);
+
+        // ── 3 선적 일정 — 수출통관 · 관리 이상, 관리는 담당 영업의 차만 ──
+        $this->assertSame(2, $q->shipping($clearance)['ship_total']);
+        $this->assertArrayHasKey('shipping_requests_open', $q->shipping($clearance));
+        $mine = $q->shipping($this->manager);
+        $this->assertSame(1, $mine['ship_total']);
+        $this->assertArrayNotHasKey('shipping_requests_open', $mine);
+        $this->assertSame(0, $q->shipping($teamless)['ship_total']);
+        $this->assertStringContainsString('권한', $q->shipping($this->finance)['error']);
+
+        // ── 4 · 5 재고 · 진행 단계 — ERP 전원, 담당 범위. 범위가 빈 사람은 0 ──
+        $all = $q->progress($this->finance);
+        $this->assertSame(2, $all['total']);   // 매입취소 차 제외
+        $strip = Volt::actingAs($admin)->test('erp.dashboard')->instance()->pipelineCounts;
+        $this->assertSame(array_sum($strip), $all['total']);
+        $this->assertSame(1, $q->progress($this->manager)['total']);
+        foreach ([$teamless, $unlinkedSales] as $u) {
+            $this->assertSame(0, $q->progress($u)['total']);
+            $this->assertSame(0, $q->stock($u)['in_stock']['count'] + $q->stock($u)['awaiting_purchase_payment']['count']);
+        }
+        $stock = $q->stock($this->finance);
+        $this->assertSame(Vehicle::query()->inStock()->count(), $stock['in_stock']['count']);
+        $this->assertSame(Vehicle::query()->awaitingPurchasePayment()->count(), $stock['awaiting_purchase_payment']['count']);
+        $this->assertSame(2, $stock['awaiting_purchase_payment']['count']);
+        $this->assertSame(1, $q->stock($this->manager)['awaiting_purchase_payment']['count']);
+        ErpServer::actingAs($this->manager)->tool(StockStatusTool::class)->assertOk()->assertSee('E8E5F5')->assertSee('담당 영업 1명');
+
+        // ── 실제 주소(읽기 전용 강제)로 8개 전부 — 쓰기를 시도하는 계산이 섞여 있으면 여기서 오류로 적힌다 ──
+        $this->pilot($admin, $bizManager);
+        Passport::actingAs($admin, [], 'api');
+        $tools = ['settlement_status', 'sales_weekly', 'shipping_schedule', 'stock_status', 'progress_distribution', 'sales_by_buyer', 'purchase_monthly', 'sales_by_destination'];
+        foreach ($tools as $tool) {
+            $this->postJson('/mcp/erp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $tool, 'arguments' => ['question' => '통계 알려 줘']]])->assertOk();
+            $row = DB::table('ai_connector_calls')->where('tool', $tool)->first();
+            $this->assertSame('ok', $row->status, $tool.' — '.$row->result_summary);
+            $this->assertNull($row->result_summary);   // 집계 숫자는 기록에 남기지 않는다
+            $this->assertArrayHasKey($tool, CallLog::TOOL_LABELS);
+        }
+        // 개인 식별 · 금융 정보는 통계 도구에도 없다
+        foreach (['SettlementStatus', 'SalesWeekly', 'ShippingSchedule', 'StockStatus', 'ProgressDistribution', 'SalesByBuyer', 'PurchaseMonthly', 'SalesByDestination'] as $cls) {
+            ErpServer::actingAs($admin)->tool('App\\Mcp\\Tools\\'.$cls.'Tool')->assertOk()
+                ->assertDontSee('9001011234567')->assertDontSee('01012345678')->assertDontSee('rrn')->assertDontSee('phone')->assertDontSee('margin')->assertDontSee('company_net');
+        }
+        // 업무관리자 — 주간 실적 도구는 없다(오류), 바이어별은 있다
+        Passport::actingAs($bizManager, [], 'api');
+        DB::table('ai_connector_calls')->delete();
+        foreach (['sales_weekly' => 'error', 'sales_by_buyer' => 'ok'] as $tool => $expected) {
+            $this->postJson('/mcp/erp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $tool, 'arguments' => []]]);
+            $this->assertSame($expected, DB::table('ai_connector_calls')->where('tool', $tool)->value('status'), $tool);
+        }
+        ErpServer::actingAs($bizManager)->tool(MyAccountTool::class)->assertSee('바이어별')->assertDontSee('주간 실적');
+        ErpServer::actingAs($unlinkedSales)->tool(MyAccountTool::class)->assertSee('재고 현황')->assertDontSee('바이어별')->assertDontSee('선적 일정');
+    }
+
+    /** 📮 알림톡 구성 안내 — 최고 · 시스템관리자만. 받는 사람은 저장된 설정 그대로(이름까지), 전화번호는 나가지 않는다. */
+    public function test_alimtalk_guide_explains_basis_and_recipients_without_phone_numbers(): void
+    {
+        $admin = User::factory()->create(['permission' => 'admin', 'role' => '관리', 'name' => '가상대표', 'email_verified_at' => now()]);
+        $bizManager = User::factory()->create(['permission' => 'manager', 'role' => '관리', 'email_verified_at' => now()]);
+        $q = new AlimtalkQueries;
+        Setting::updateOrCreate(['key' => 'alimtalk_roles_erp_weekly_summary_'.Setting::companyTemplateSet()], ['value' => 'admin,user:'.$admin->id.',01099998888', 'type' => 'string']);
+
+        $all = $q->guide($admin);
+        $names = array_column($all['alimtalks'], 'name');
+        $this->assertContains('주간요약', $names);
+        $this->assertNotContains('주간요약(링크)', $names);   // 후속본은 같은 알림 — 한 줄로
+        $this->assertSame(count(AlimtalkTemplates::TEMPLATES) - count(AlimtalkTemplates::SUCCESSOR_OF), $all['count']);
+        foreach (array_keys(AlimtalkTemplates::BASIS) as $code) {
+            $this->assertArrayHasKey($code, AlimtalkTemplates::TEMPLATES, "BASIS 의 {$code} 가 알림 목록에 없다");
+        }
+
+        // 📖 같은 설명이 사내 가이드 카드(임원용 — Notion · 가이드 찾기)에도 있다. 한쪽만 고치면 서로 다른 답이 나오므로 문장 단위로 묶는다.
+        $cards = collect(json_decode((string) file_get_contents(resource_path('ai-connector/guide-cards.json')), true))->flatMap(fn ($g) => $g['cards']);
+        $card = $cards->firstWhere('title', '알림톡 숫자 기준 (판매일 · 완납)');
+        $this->assertSame('executive', $card['audience']);
+        $cardText = implode(' ', array_map(fn ($r) => $r[1], $card['rows']));
+        foreach (AlimtalkTemplates::BASIS as $code => $items) {
+            foreach ($items as $label => $text) {
+                $this->assertStringContainsString($text, $cardText, "가이드 카드 「알림톡 숫자 기준」에 {$code} 「{$label}」 설명이 없거나 다릅니다 — BASIS 를 고쳤으면 카드(scripts/notion-cards/cards.json + 사본)도 고치세요.");
+            }
+        }
+
+        $weekly = $q->guide($admin, '주간요약');
+        $this->assertSame(1, $weekly['count']);
+        $row = $weekly['alimtalks'][0];
+        $this->assertStringContainsString('판매일', $row['basis']['판매건수']);
+        $this->assertStringContainsString('완납', $row['basis']['판매건수']);
+        $this->assertStringContainsString('금요일', $row['when']);
+        $this->assertSame('최고관리자 · 가상대표 · 직접 적은 번호 1개', $row['recipients']);
+        $this->assertStringNotContainsString('01099998888', json_encode($all, JSON_UNESCAPED_UNICODE));
+        $this->assertStringContainsString('차량 범위', $q->guide($admin, '판매미입금')['alimtalks'][0]['recipients']);
+        $this->assertArrayHasKey('interval', $q->guide($admin, '채권현황')['alimtalks'][0]);
+
+        // 업무관리자 이하는 못 본다 — 도구 목록에도 없다
+        foreach ([$bizManager, $this->manager, $this->finance] as $u) {
+            $this->assertStringContainsString('권한', $q->guide($u)['error']);
+            ErpServer::actingAs($u)->tool(AlimtalkGuideTool::class)->assertDontSee('주간요약');
+        }
+        ErpServer::actingAs($admin)->tool(AlimtalkGuideTool::class, ['name' => '월결산'])->assertOk()->assertSee('귀속월')->assertDontSee('01099998888');
+        ErpServer::actingAs($admin)->tool(MyAccountTool::class)->assertSee('알림톡 구성 안내');
+
+        // 실제 주소(읽기 전용 강제)
+        $this->pilot($admin);
+        Passport::actingAs($admin, [], 'api');
+        $this->postJson('/mcp/erp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => 'alimtalk_guide', 'arguments' => ['question' => '주간현황 실적 기준이 뭐야?']]])->assertOk();
+        $this->assertSame('ok', DB::table('ai_connector_calls')->where('tool', 'alimtalk_guide')->value('status'));
     }
 
     public function test_scope_function_matches_can_scope_vehicle(): void

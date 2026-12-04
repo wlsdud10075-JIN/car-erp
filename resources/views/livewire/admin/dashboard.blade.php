@@ -345,62 +345,11 @@ new #[Layout('components.layouts.app')] class extends Component
         $year = $this->dateFrom ? (int) substr($this->dateFrom, 0, 4) : now()->year;
         $ids = $this->managerScopeSalesmanIds();
 
-        $countByMonth = function (string $column) use ($year, $ids): array {
-            $buckets = array_fill(1, 12, 0);
-            // ⚡ 모델 청크 + Carbon 캐스팅 대신 날짜 문자열만 뽑는다 — 4,700대 × 3열이면 1.1초 → 수십 ms.
-            //    드라이버 무관(SQLite 테스트 · MySQL 운영): 'YYYY-MM-DD…' 의 6~7번째 글자가 월이다.
-            $dates = Vehicle::query()
-                ->when($ids !== null, fn ($q) => $q->whereIn('salesman_id', $ids))
-                ->whereYear($column, $year)
-                ->whereNotNull($column)
-                ->toBase()
-                ->pluck($column);
-            foreach ($dates as $d) {
-                $m = (int) substr((string) $d, 5, 2);
-                if ($m >= 1 && $m <= 12) {
-                    $buckets[$m]++;
-                }
-            }
-
-            return array_values($buckets);
-        };
-
-        // 판매가 KRW 환산 합계 — currency=KRW면 sale_price, 외화면 sale_price * exchange_rate.
-        // 환율 NULL/0이면 KRW 환산 불가 → 합계에서 제외 (큐 2.5 C1과 동일 정책).
-        $salesBuckets = array_fill(1, 12, 0);
-        Vehicle::query()
-            ->when($ids !== null, fn ($q) => $q->whereIn('salesman_id', $ids))
-            ->whereYear('sale_date', $year)
-            ->whereNotNull('sale_date')
-            ->where('sale_price', '>', 0)
-            ->where('cancel_status', Vehicle::CANCEL_NONE)   // 매입취소 제외 — 판매실적 오염 방지 (jin 2026-07-18)
-            ->select('sale_date', 'sale_price', 'currency', 'exchange_rate')
-            ->toBase()
-            ->orderBy('sale_date')
-            ->chunk(1000, function ($rows) use (&$salesBuckets) {
-                // ⚡ toBase() — 모델 hydration 과 Carbon 캐스팅 없이 월은 문자열에서 자른다(값은 같다).
-                foreach ($rows as $r) {
-                    $m = (int) substr((string) $r->sale_date, 5, 2);
-                    if ($m < 1 || $m > 12) {
-                        continue;
-                    }
-                    $krw = $r->currency === 'KRW'
-                        ? (int) $r->sale_price
-                        : ($r->exchange_rate > 0 ? (int) ($r->sale_price * $r->exchange_rate) : 0);
-                    $salesBuckets[$m] += $krw;
-                }
-            });
-
+        // 📊 계산은 `MonthlySalesStats` — AI 커넥터 도구(sales_monthly)와 같은 함수를 쓴다(2026-12-04, 값 · 조건 그대로)
         return [
             'year' => $year,
             'labels' => array_values(__('admin_dash.month_labels')),
-            'counts' => [
-                'purchase'  => $countByMonth('purchase_date'),
-                'sale'      => $countByMonth('sale_date'),
-                'completed' => $countByMonth('bl_issue_date'),  // TODO: 정식 거래완료일 컬럼 도입 시 교체
-            ],
-            'sales_krw' => array_values($salesBuckets),
-        ];
+        ] + \App\Services\Dashboard\MonthlySalesStats::monthly($year, $ids);
     }
 
     /**
@@ -418,32 +367,10 @@ new #[Layout('components.layouts.app')] class extends Component
     {
         $col = $this->dateColumn();
         $ids = $this->managerScopeSalesmanIds();
-        $aggregates = [];  // salesman_id => ['count' => N, 'total_krw' => N]
-
-        Vehicle::query()
-            ->when($ids !== null, fn ($q) => $q->whereIn('salesman_id', $ids))
-            ->when($this->dateFrom, fn ($q) => $q->where($col, '>=', $this->dateFrom))
-            ->when($this->dateTo, fn ($q) => $q->where($col, '<=', $this->dateTo))
-            ->whereNotNull('salesman_id')
-            ->where('sale_price', '>', 0)
-            ->where('cancel_status', Vehicle::CANCEL_NONE)   // 매입취소 제외 — 인원별 판매실적 오염 방지 (jin 2026-07-18)
-            ->select('salesman_id', 'sale_price', 'currency', 'exchange_rate')
-            ->chunk(1000, function ($rows) use (&$aggregates) {
-                foreach ($rows as $r) {
-                    $krw = $r->currency === 'KRW'
-                        ? (int) $r->sale_price
-                        : ($r->exchange_rate > 0 ? (int) ($r->sale_price * $r->exchange_rate) : 0);
-                    $id = $r->salesman_id;
-                    if (! isset($aggregates[$id])) {
-                        $aggregates[$id] = ['count' => 0, 'total_krw' => 0];
-                    }
-                    $aggregates[$id]['count']++;
-                    $aggregates[$id]['total_krw'] += $krw;
-                }
-            });
+        // salesman_id => ['count' => N, 'total_krw' => N] — 판매금액 큰 순(`MonthlySalesStats`, AI 커넥터 도구와 같은 함수)
+        $aggregates = \App\Services\Dashboard\MonthlySalesStats::bySalesman($col, $this->dateFrom ?: null, $this->dateTo ?: null, $ids);
 
         // 판매금액 기준 상위 10명
-        uasort($aggregates, fn ($a, $b) => $b['total_krw'] <=> $a['total_krw']);
         $topIds = array_slice(array_keys($aggregates), 0, 10);
         $names = Salesman::whereIn('id', $topIds)->pluck('name', 'id')->toArray();
 

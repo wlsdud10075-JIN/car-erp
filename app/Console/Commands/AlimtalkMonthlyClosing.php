@@ -175,6 +175,7 @@ class AlimtalkMonthlyClosing extends Command
     /** @param  string|null  $month  귀속월 YYYY-MM (기본 = 지난달) */
     public static function buildVars(?string $month = null): array
     {
+        // 🧾 기준을 바꾸면 `AlimtalkTemplates::BASIS['erp_monthly_closing']`(AI 커넥터가 답하는 설명)도 같이 고친다.
         $month ??= now()->subMonthNoOverflow()->format('Y-m');
         $anchor = Carbon::parse($month.'-01');
         $start = $anchor->copy()->startOfMonth();

@@ -7,6 +7,7 @@ use App\Models\KakaoRead;
 use App\Models\OpsMark;
 use App\Models\ScheduledTaskRun;
 use App\Models\TelegramMessage;
+use App\Services\AiConnector\CallLog;
 use App\Services\SystemHealthReport;
 use App\Support\AlimtalkTemplates;
 use Carbon\Carbon;
@@ -174,6 +175,9 @@ class OpsSummary
             // 📊 2026-12-03 (jin «알림톡 얼마나 보내는지 회사별 숫자를 볼 수 있게») — 선택 키(옛 서버는 안 보낸다, 허브는 없으면 안 그린다).
             'alimtalk_days' => self::alimtalkDays(),
             'alimtalk_top_today' => self::alimtalkTopToday(),
+            // 🤖 2026-12-04 (jin «답변이 안 된 사항 · 도구를 넣어야 하는 사항을 컨트롤센터에서 캐치») — 개인 AI 커넥터 조회 건수(7일) · 사용자 수 · 답 못 한 질문 수.
+            //    선택 키 — 커넥터가 꺼진 회사 · 옛 서버는 null. 질문 글 · 사람 이름은 싣지 않는다(건수만).
+            'ai_connector' => rescue(fn () => CallLog::opsNumbers(), null, false),   // 이 칸이 죽어도 알림톡 숫자는 나간다
             'claude_cost_today_krw' => Schema::hasTable('kakao_reads') ? round((float) KakaoRead::whereDate('created_at', $today)->sum('cost_krw')) : null,
             'keys' => [
                 'anthropic' => (string) config('services.anthropic.key') !== '',
@@ -301,6 +305,16 @@ class OpsSummary
         $repeat = self::alimtalkRepeatFailures();
         if ($repeat !== null) {
             $a[] = $repeat;
+        }
+
+        // ⑫ AI 커넥터 — 답 못 한 질문(jin 12-04). 「오늘」이 아니라 **아직 처리 안 한 것**을 센다 — 시스템관리자가 「AI 조회 로그」에서 [처리함]을 누르면 빠진다.
+        //    질문 글은 싣지 않는다(바이어명 · 금액이 들어 있을 수 있다) — 원문은 그 회사 ERP 의 로그 화면에서 본다.
+        //    AI 가 직접 알린 것(도구 없음)이 있으면 주의, 가이드만 연달아 찾은 묶음뿐이면 참고(짐작이라 한 단계 낮춘다).
+        $ai = rescue(fn () => CallLog::opsNumbers(), null, false);
+        if ($ai !== null && $ai['open_gap'] + $ai['open_thrash'] > 0) {
+            $a[] = ['level' => $ai['open_gap'] > 0 ? 2 : 1, 'kind' => 'AI 조회', 'count' => $ai['open_gap'] + $ai['open_thrash'],
+                'text' => '답 못 한 질문 '.($ai['open_gap'] + $ai['open_thrash']).'건(도구가 없다고 AI 가 알림 '.$ai['open_gap'].' · 가이드만 연달아 찾음 '.$ai['open_thrash']
+                    .') — 도구 추가 후보. 이 회사 ERP 「AI 조회 로그」에서 질문을 보고 [처리함]'];
         }
 
         // ⑧ 아침 점검 ✗ — 텔레그램(08:00 system:health-check)과 같은 판정. 접힌 칸에만 있으면 「이상 없음」인데 텔레그램은 X 가 된다(jin 2026-11-14).

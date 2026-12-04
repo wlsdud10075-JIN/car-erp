@@ -2,6 +2,7 @@
 
 namespace App\Mcp\Tools;
 
+use App\Mcp\Tools\Concerns\AsksQuestion;
 use App\Services\AiConnector\ReceivableQueries;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
@@ -25,6 +26,8 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 #[IsOpenWorld(false)]
 class ReceivablesSummaryTool extends Tool
 {
+    use AsksQuestion;
+
     public function handle(Request $request, ReceivableQueries $queries): ResponseFactory
     {
         $data = $queries->summary($request->user(), (string) $request->get('scope', 'mine'), (int) $request->get('limit', 10));
@@ -38,6 +41,6 @@ class ReceivablesSummaryTool extends Tool
             'scope' => $schema->string()->enum(['mine', 'all'])->default('mine')
                 ->description('mine = 내 담당 범위(기본). all = 회사 전체 — 채권관리 화면을 볼 수 있는 사람에게만 전체가 나오고, 아니면 내 범위로 답합니다.'),
             'limit' => $schema->integer()->default(10)->description('미수가 큰 차를 몇 대까지 보여 줄지(1~30).'),
-        ];
+        ] + $this->questionField($schema);
     }
 }

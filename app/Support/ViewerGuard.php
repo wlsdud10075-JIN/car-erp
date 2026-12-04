@@ -23,7 +23,7 @@ class ViewerGuard
      * 뷰어도 쓸 수 있는 표 — 로그인 유지와 「무엇을 봤나」 기록뿐이다.
      * (실측으로 정했다: `ViewerAccountTest` 가 뷰어로 전 화면을 열어 여기 없는 표에 쓰는 화면이 있으면 실패한다.)
      */
-    public const ALLOWED_TABLES = ['sessions', 'cache', 'cache_locks', 'document_access_logs'];
+    public const ALLOWED_TABLES = ['sessions', 'cache', 'cache_locks', 'document_access_logs', 'ai_connector_calls'];   // ai_connector_calls = AI 커넥터 조회 기록(2026-12-04 — 뷰어 계정이 써도 기록은 남는다)
 
     /** `users` 는 본인 로그인 흔적 · 비밀번호 · 언어만(로그인 · 로그아웃 · 내 설정). 그 밖의 칸이 섞이면 막는다. */
     public const ALLOWED_USER_COLUMNS = ['remember_token', 'last_login_at', 'updated_at', 'password', 'locale'];

@@ -405,6 +405,22 @@ class WorkDashboardData
 
     // ───────────────────────── 공통 ─────────────────────────
 
+    /**
+     * 진행 단계 분포 — 업무 대시보드 맨 아래 스트립과 AI 커넥터 도구가 같이 쓴다(2026-12-04, 화면 안에 있던 쿼리를 그대로 꺼냈다).
+     * 🚫 「매입중」을 넓히지 않는다 — 분포표다(한 차 = 한 단계). 매입취소 차 제외.
+     *
+     * @return array<string, int> 단계 이름(캐시값) => 대수
+     */
+    public function progressCounts(?array $sids): array
+    {
+        return $this->base($sids)
+            ->where('cancel_status', Vehicle::CANCEL_NONE)   // 매입취소 제외 — 파이프라인 오염 방지 (jin 2026-07-18)
+            ->selectRaw('progress_status_cache, COUNT(*) as cnt')
+            ->groupBy('progress_status_cache')
+            ->pluck('cnt', 'progress_status_cache')
+            ->toArray();
+    }
+
     public function daysSince($date): ?int
     {
         if (! $date) {

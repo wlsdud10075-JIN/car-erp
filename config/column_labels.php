@@ -444,6 +444,7 @@ return [
         'settlement_viewers' => '정산 처리 볼 사람',   // 2026-11-28 기능설정
         'ai_connector_viewers' => '개인 AI 커넥터 쓰는 사람',   // 2026-12-04 기능설정 공개 범위 표
         'ai_connector_enabled' => '개인 AI 커넥터 사용',
+        'ai_connector_tokens' => '개인 AI 커넥터 연결(토큰) 수',   // 2026-12-04 AI 조회 로그 [연결 끊기]
         'kakao_viewers' => '카톡자동화 쓰는 사람',   // 2026-11-10 기능설정 공개 범위 표
         'kakao_params' => '카톡자동화 수치',   // 2026-11-10 기능설정
         'fx_settings' => '환차·판매잔금 환율 설정',   // 2026-11-17 기능설정
@@ -594,6 +595,7 @@ return [
         'settlement_viewers_changed' => '정산 처리 볼 사람 변경',   // 2026-11-28 기능설정
         'ai_connector_viewers_changed' => '개인 AI 커넥터 쓰는 사람 변경',   // 2026-12-04
         'ai_connector_toggled' => '개인 AI 커넥터 켬/끔',
+        'ai_connector_revoked' => '개인 AI 커넥터 연결 끊기',   // 2026-12-04 AI 조회 로그 화면
         'kakao_viewers_changed' => '카톡자동화 쓰는 사람 변경',   // 2026-11-10 기능설정 공개 범위 표
         'kakao_params_changed' => '카톡자동화 수치 변경(상한·기간)',   // 2026-11-10 기능설정
         'kakao_installer_downloaded' => '카톡 에이전트 설치 파일 받음',   // 2026-11-10 §11 「이 PC 연결하기」

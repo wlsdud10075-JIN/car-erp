@@ -35,6 +35,7 @@
         $routeName === 'admin.audit-logs.index' => __('nav.crumb.audit_logs'),
         $routeName === 'admin.alimtalk-logs.index' => __('nav.crumb.alimtalk_logs'),
         $routeName === 'admin.alimtalk-catalog.index' => __('nav.crumb.alimtalk_catalog'),
+        $routeName === 'admin.ai-connector-logs.index' => __('nav.crumb.ai_connector_logs'),
         $routeName === 'admin.mail-delivery-logs.index' => __('nav.crumb.mail_logs'),
         $routeName === 'erp.dashboard' => __('nav.crumb.erp_dashboard'),
         $routeName === 'erp.vehicles.index' => __('nav.crumb.vehicles'),
@@ -394,6 +395,15 @@
                         ? route('admin.alimtalk-catalog.index') : '#',
                     'icon' => 'bell',
                     'active' => request()->routeIs('admin.alimtalk-catalog.*'),
+                    'show' => $user->isSuperAdmin(),
+                ],
+                [
+                    // 🤖 2026-12-04 (jin) — 개인 AI 커넥터 조회 기록. 시스템관리자만.
+                    'label' => __('nav.menu.ai_connector_logs'),
+                    'href' => $user->isSuperAdmin() && \Illuminate\Support\Facades\Route::has('admin.ai-connector-logs.index')
+                        ? route('admin.ai-connector-logs.index') : '#',
+                    'icon' => 'chat-bubble-left-right',
+                    'active' => request()->routeIs('admin.ai-connector-logs.*'),
                     'show' => $user->isSuperAdmin(),
                 ],
                 [
