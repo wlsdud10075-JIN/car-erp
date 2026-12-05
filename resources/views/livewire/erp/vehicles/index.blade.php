@@ -244,10 +244,25 @@ new #[Layout('components.layouts.app')] class extends Component {
     }
 
     /** 현재 페이지에서 체크 가능한(export) 차량 id — 헤더 체크박스 표시·토글 공용 단일출처. */
+    /** 🧩 선택(shipDocIds)에 품목이 섞여 들어오면 뺀다 — 화면 조작 · 직접 보낸 값 어느 쪽이든. */
+    public function updatedShipDocIds(): void
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $this->shipDocIds))));
+        if ($ids === []) {
+            return;
+        }
+        $items = Vehicle::query()->items()->whereIn('id', $ids)->pluck('id')->map(fn ($id) => (int) $id)->all();
+        if ($items !== []) {
+            $this->shipDocIds = array_map('strval', array_values(array_diff($ids, $items)));
+            $this->dispatch('notify', message: __('item.bulk_skipped', ['count' => count($items)]), type: 'warning');
+        }
+    }
+
     public function pageExportVehicleIds(): array
     {
         return $this->vehicles->getCollection()
             ->where('sales_channel', 'export')
+            ->reject(fn ($v) => $v->isItem())   // 🧩 품목은 서류 · 선적 선택에 넣지 않는다(홀딩용 체크는 holdItemIds)
             ->pluck('id')
             ->map(fn ($id) => (int) $id)
             ->all();

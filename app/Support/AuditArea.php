@@ -138,6 +138,7 @@ class AuditArea
         'selling_fee' => self::PURCHASE, 'selling_fee_payment' => self::PURCHASE, 'down_payment' => self::PURCHASE,
         'is_deposit_purchase' => self::PURCHASE, 'is_unsecured_down' => self::PURCHASE, 'has_mortgage' => self::PURCHASE, 'memo_purchase' => self::PURCHASE,
         'is_deregistered' => self::DEREG,
+        'hold_vehicle_id' => self::EXPORT, 'item_name' => self::SALE,   // 품목 · 홀딩(2026-12-05)
         'exchange_rate' => self::SALE, 'usd_exchange_rate' => self::SALE, 'currency' => self::SALE, 'buyer_id' => self::SALE, 'buyer_undecided' => self::SALE,
         'consignee_id' => self::SALE, 'commission' => self::SALE, 'auto_loading' => self::SALE, 'tax_dc' => self::SALE, 'transport_fee' => self::SALE,
         'transport_fee_usd' => self::SALE, 'deal_type' => self::SALE, 'memo_sale' => self::SALE, 'claim_used' => self::SALE,

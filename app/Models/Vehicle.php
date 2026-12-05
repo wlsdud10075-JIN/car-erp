@@ -1011,6 +1011,7 @@ class Vehicle extends Model
         'consignee_id', 'export_buyer_id', 'export_consignee_id', 'bl_buyer_id', 'bl_consignee_id',
         'incoterms', 'bl_loading_location', 'is_export_cleared', 'bl_issue_date', 'port_of_loading', 'discharge_port_id', 'shipping_method',
         'deregistration_date', 'stock_location', 'memo',
+        'hold_vehicle_id',   // 🧩 홀딩 묶기 · 풀기(품목 줄에 남는다 — 값 = 묶인 차량의 id). 풀기는 그 차의 B/L 차단을 여는 길이다
     ];
 
     /**

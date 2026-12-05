@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AuditLog;
 use App\Models\Buyer;
 use App\Models\DailyExchangeRate;
 use App\Models\FinalPayment;
@@ -269,6 +270,25 @@ class VehicleItemScreenTest extends TestCase
 
         // 줄을 누르면 품목은 품목 창으로
         Volt::actingAs($this->admin)->test('erp.vehicles.index')->call('openEdit', $held->id)->assertDispatched('open-item-panel', id: $held->id)->assertSet('showPanel', false);
+    }
+
+    public function test_items_never_enter_the_document_selection_and_hold_changes_are_audited(): void
+    {
+        $car = $this->car('00가9701');
+        $this->fill($this->panel()->call('openItem'))->call('save');
+        $item = Vehicle::query()->items()->sole();
+        $list = Volt::actingAs($this->admin)->test('erp.vehicles.index')->set('dateType', 'all');
+
+        // 머리글 「전체 선택」 — 차량만
+        $list->call('toggleAllShipDocs')->assertSet('shipDocIds', [(string) $car->id]);
+        // 값이 직접 들어와도 품목은 빠진다(선적요청 묶기 · 서류 일괄 · 통관 체크가 이 목록을 쓴다)
+        $list->set('shipDocIds', [(string) $car->id, (string) $item->id])->assertSet('shipDocIds', [(string) $car->id]);
+
+        // 묶기 · 풀기는 감사로그에 남는다
+        $list->set('holdItemIds', [$item->id])->call('holdSelected');
+        $list->call('releaseHold', $item->id);
+        $logs = AuditLog::where('auditable_type', Vehicle::class)->where('auditable_id', $item->id)->where('column_name', 'hold_vehicle_id')->orderBy('id')->get();
+        $this->assertSame([[null, (string) $car->id], [(string) $car->id, null]], $logs->map(fn ($l) => [$l->old_value, $l->new_value])->all());
     }
 
     public function test_no_holds_means_the_list_query_is_untouched(): void
