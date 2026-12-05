@@ -476,7 +476,7 @@ class AiConnectorTest extends TestCase
         $this->assertSame(array_sum(array_column($out['groups'], 'receivable_total_krw')), $out['total']['receivable_total_krw']);
         $this->assertCount(2, $out['vehicles']);   // 대수가 적으면 차량 줄도 같이
         $json = json_encode($out, JSON_UNESCAPED_UNICODE);
-        foreach (['9001011234567', '01012345678', 'margin', '_shipped'] as $never) {
+        foreach (['9001011234567', '01012345678', '_shipped', '"_id"'] as $never) {
             $this->assertStringNotContainsString($never, $json);
         }
 
@@ -510,6 +510,69 @@ class AiConnectorTest extends TestCase
         Passport::actingAs($this->finance, [], 'api');
         $this->postJson('/mcp/erp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => 'sales_payment_analysis', 'arguments' => ['group_by' => 'country', 'question' => '국가별 입금률']]])->assertOk();
         $this->assertSame('ok', DB::table('ai_connector_calls')->where('tool', 'sales_payment_analysis')->value('status'));
+    }
+
+    /**
+     * 🔬 분석표 — 모델 · 브랜드로 묶기, 여러 담당자를 한 번에, 매입가 · 순수 판매가의 최저 · 평균 · 최고 (jin 2026-12-05).
+     * 계기: 「판매 1 · 2위 담당자가 같은 모델을 샀나 · 매입가 판매가 차이」를 물었는데 모델 축이 없어 차량을 한 대씩 조회했다.
+     */
+    public function test_sales_payment_analysis_groups_by_model_and_gives_price_stats(): void
+    {
+        $q = new AnalysisQueries;
+        $d = fn (int $ago) => now()->subDays($ago)->toDateString();
+        Vehicle::query()->update(['purchase_date' => $d(30), 'brand' => '가상차', 'model_type' => '모델A']);
+        $buyer = Buyer::where('name', 'GA DEMO BUYER')->first();
+        $mk = fn (string $plate, $sm, string $model, int $buy, ?int $sale) => Vehicle::create(array_filter([
+            'vehicle_number' => $plate, 'sales_channel' => 'export', 'currency' => 'USD', 'exchange_rate' => 1400, 'dhl_request' => false,
+            'salesman_id' => $sm->id, 'purchase_date' => $d(20), 'purchase_price' => $buy, 'brand' => '가상차', 'model_type' => $model,
+            'buyer_id' => $sale ? $buyer->id : null, 'sale_date' => $sale ? $d(10) : null, 'sale_price' => $sale,
+        ], fn ($v) => $v !== null));
+        $mk('가상33다3333', $this->ga, '모델A', 7_000_000, 8_000);    // 가: 모델A 2대(5,000,000 · 7,000,000)
+        $mk('가상44라4444', $this->na, '모델B', 9_000_000, null);     // 나: 모델A 1대 + 모델B 1대(안 팔림)
+
+        // 두 사람을 한 번에 — 모델 × 담당자
+        $out = $q->analyze($this->finance, ['date_basis' => 'purchase_date', 'salesman' => '가상담당 가, 가상담당 나', 'group_by' => 'model', 'then_by' => 'salesman']);
+        $this->assertSame(4, $out['total']['vehicle_count']);
+        $rows = collect($out['groups'])->keyBy(fn ($g) => $g['model'].'|'.$g['salesman']);
+        $this->assertEqualsCanonicalizing(['가상차 모델A|가상담당 가', '가상차 모델A|가상담당 나', '가상차 모델B|가상담당 나'], $rows->keys()->all());
+        $gaA = $rows['가상차 모델A|가상담당 가'];
+        $this->assertSame([2, 12_000_000, 5_000_000, 6_000_000, 7_000_000], [$gaA['vehicle_count'], $gaA['purchase_total_krw'], $gaA['purchase_min_krw'], $gaA['purchase_avg_krw'], $gaA['purchase_max_krw']]);
+        // 순수 판매가 = 판매가 × 판매환율 (10,000 · 8,000 USD × 1,400)
+        $this->assertSame([2, 25_200_000, 11_200_000, 12_600_000, 14_000_000], [$gaA['sale_price_count'], $gaA['sale_price_total_krw'], $gaA['sale_price_min_krw'], $gaA['sale_price_avg_krw'], $gaA['sale_price_max_krw']]);
+        // 안 판 차 — 매입가는 세고 판매가 통계는 비운다
+        $naB = $rows['가상차 모델B|가상담당 나'];
+        $this->assertSame([1, 9_000_000, 0, null, null], [$naB['vehicle_count'], $naB['purchase_max_krw'], $naB['sale_price_count'], $naB['sale_price_min_krw'], $naB['sale_price_avg_krw']]);
+
+        // 거르기 — 모델 · 진행 단계 · 한 사람
+        $this->assertSame(1, $q->analyze($this->finance, ['date_basis' => 'purchase_date', 'model' => '모델B'])['total']['vehicle_count']);
+        $this->assertSame(4, $q->analyze($this->finance, ['date_basis' => 'purchase_date', 'model' => '모델A, 모델B'])['total']['vehicle_count']);
+        $this->assertSame(2, $q->analyze($this->finance, ['date_basis' => 'purchase_date', 'salesman' => '가상담당 가'])['total']['vehicle_count']);
+        $stage = Vehicle::where('vehicle_number', '가상44라4444')->value('progress_status_cache');
+        $this->assertSame(Vehicle::where('progress_status_cache', $stage)->count(), $q->analyze($this->finance, ['date_basis' => 'purchase_date', 'progress' => $stage])['total']['vehicle_count']);
+        $this->assertSame(['가상차'], array_column($q->analyze($this->finance, ['date_basis' => 'purchase_date', 'group_by' => 'brand'])['groups'], 'brand'));
+
+        // 💰 마진 — 정산 처리 화면을 보는 사람에게만, 값은 정산 accessor 그대로. 정산이 없는 차는 비어 있다.
+        $car = Vehicle::where('vehicle_number', '가상11가1111')->first();
+        $s = Settlement::create(['vehicle_id' => $car->id, 'salesman_id' => $this->ga->id, 'settlement_type' => 'ratio', 'settlement_ratio' => 50, 'settlement_status' => 'pending', 'attributed_month' => now()->startOfMonth()->toDateString()]);
+        $s = $s->fresh();
+        $withMargin = $q->analyze($this->finance, ['date_basis' => 'purchase_date', 'group_by' => 'salesman']);
+        $gaRow = collect($withMargin['groups'])->firstWhere('salesman', '가상담당 가');
+        $this->assertSame([1, (int) $s->display_margin, (int) $s->display_margin, (int) $s->actual_payout, (int) $s->company_net],
+            [$gaRow['settled_count'], $gaRow['margin_total_krw'], $gaRow['margin_max_krw'], $gaRow['settlement_payout_total_krw'], $gaRow['company_net_total_krw']]);
+        $this->assertSame(0, collect($withMargin['groups'])->firstWhere('salesman', '가상담당 나')['settled_count']);
+        $this->assertNull(collect($withMargin['groups'])->firstWhere('salesman', '가상담당 나')['margin_avg_krw']);
+        $this->assertSame((int) $s->display_margin, collect($withMargin['vehicles'])->firstWhere('vehicle', '가상11가1111')['margin_krw']);
+        $sales = $this->ga->user;   // 영업 — 정산 처리 화면을 못 본다
+        $this->assertFalse($sales->canSeeSettlementScreen());
+        $noMargin = json_encode($q->analyze($sales, ['date_basis' => 'purchase_date', 'group_by' => 'model']), JSON_UNESCAPED_UNICODE);
+        foreach (['margin_krw', 'margin_total', 'company_net', 'settlement_payout', 'settled_count'] as $never) {
+            $this->assertStringNotContainsString($never, $noMargin);
+        }
+
+        // 담당 범위는 그대로 — 관리는 이름을 둘 다 넣어도 담당 영업의 차만
+        $mine = $q->analyze($this->manager, ['date_basis' => 'purchase_date', 'salesman' => '가상담당 가, 가상담당 나', 'group_by' => 'model', 'then_by' => 'salesman']);
+        $this->assertSame(['가상담당 가'], array_values(array_unique(array_column($mine['groups'], 'salesman'))));
+        ErpServer::actingAs($this->finance)->tool(SalesPaymentAnalysisTool::class, ['date_basis' => 'purchase_date', 'group_by' => 'model', 'model' => '모델B'])->assertOk()->assertSee('가상차 모델B')->assertDontSee('가상차 모델A');
     }
 
     /** 🧾 내수직원 월정산 구성 — 볼 사람으로 지정된 사람 + 최고관리자 이상(jin 12-04). 사람별 금액은 없다. */
