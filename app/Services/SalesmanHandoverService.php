@@ -162,6 +162,7 @@ class SalesmanHandoverService
                 }
                 $wasSalesman = $buyer->salesman_id;
                 $wasInherited = (bool) $buyer->is_inherited;
+                $wasInheritedFrom = $buyer->inherited_from_salesman_id;
 
                 $buyer->salesman_id = $to->id;
                 if ($marksInherited) {
@@ -177,6 +178,10 @@ class SalesmanHandoverService
                 AuditLog::recordChange($buyer, 'salesman_id', $wasSalesman, $to->id);
                 if ($marksInherited && ! $wasInherited) {
                     AuditLog::recordChange($buyer, 'is_inherited', false, true);
+                }
+                // 「승계 전 담당자」가 덮이면 앞사람의 정산이 승계 단가로 바뀐다 — 그 변경도 남긴다(2026-12-05).
+                if ($marksInherited && (int) $wasInheritedFrom !== (int) $from->id) {
+                    AuditLog::recordChange($buyer, 'inherited_from_salesman_id', $wasInheritedFrom, $from->id);
                 }
             }
 

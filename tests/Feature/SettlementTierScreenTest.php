@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AuditLog;
 use App\Models\Buyer;
 use App\Models\Salesman;
 use App\Models\Settlement;
@@ -120,7 +121,8 @@ class SettlementTierScreenTest extends TestCase
         $prev = Salesman::create(['name' => '퇴사자', 'type' => 'employee', 'is_active' => false]);
         $buyer = Buyer::create(['name' => 'VILLA KOHA']);
 
-        Volt::actingAs($this->admin())->test('erp.buyers.index')
+        $admin = $this->admin();
+        Volt::actingAs($admin)->test('erp.buyers.index')
             ->call('openEdit', $buyer->id)
             ->assertSet('is_inherited', false)
             ->set('is_inherited', true)
@@ -135,6 +137,18 @@ class SettlementTierScreenTest extends TestCase
         $this->assertDatabaseHas('audit_logs', [
             'auditable_type' => Buyer::class, 'column_name' => 'is_inherited', 'new_value' => '1',
         ]);
+        // 「승계 전 담당자」도 남는다(2026-12-05) — 이 칸이 그 사람 정산의 건당액(10만 ↔ 5만)을 가른다.
+        $this->assertDatabaseHas('audit_logs', [
+            'auditable_type' => Buyer::class, 'column_name' => 'inherited_from_salesman_id', 'new_value' => (string) $prev->id,
+        ]);
+
+        // 사람만 바꿔도 남고, 안 바꾼 저장은 줄을 늘리지 않는다
+        $next = Salesman::create(['name' => '다른 퇴사자', 'type' => 'employee', 'is_active' => false]);
+        Volt::actingAs($admin)->test('erp.buyers.index')->call('openEdit', $buyer->id)
+            ->set('inherited_from_salesman_id_str', (string) $next->id)->call('save');
+        Volt::actingAs($admin)->test('erp.buyers.index')->call('openEdit', $buyer->id)->call('save');
+        $rows = AuditLog::where('auditable_type', Buyer::class)->where('column_name', 'inherited_from_salesman_id')->orderBy('id')->get();
+        $this->assertSame([[null, (string) $prev->id], [(string) $prev->id, (string) $next->id]], $rows->map(fn ($r) => [$r->old_value, $r->new_value])->all());
     }
 
     /**

@@ -22,7 +22,7 @@ new #[Layout('components.layouts.app')] class extends Component
 
     // ── 목록 필터 ──────────────────────────────────────────────────
     use ListSearch;    // 🔎 검색공용 — 이 화면의 검색 규칙은 Settlement::scopeSearchTerm(차량번호·비고)이라 applySearch 를 덮어쓴다
-    use ListFilters;   // 🏷️ 필터칩공용 — 행 뱃지 「내수」·「○월에서 이동」
+    use ListFilters { chipClick as protected listChipClick; }   // 🏷️ 필터칩공용 — 행 뱃지 「내수」·「○월에서 이동」
     use StackedHeaderSort {   // 🔼🔽 헤더정렬공용 (jin 2026-11-22 «헤더가 있는 곳은 전체 적용»)
         clickSort as stackedClickSort;
     }
@@ -612,17 +612,70 @@ new #[Layout('components.layouts.app')] class extends Component
         session()->flash('success', __('settlement.gate.released'));
     }
 
-    /** 예외 처리된 건만 보기 — 지급보류 토글과 같은 형태. */
-    public function toggleOverrideOnly(): void
+    /**
+     * 🏷️ **2차 필터 축** (jin 2026-12-03 «비용대기, 2차가능, 게이트예외 필터축 및 필터줄 추가» · 12-05) — 칩 세 개.
+     *
+     * 겉모양은 필터칩공용(`<x-erp.filter-chips>`)이고, 상태는 **종전 프로퍼티 그대로**다(`secondaryFilter` · `overrideOnly`) —
+     * 대시보드 딥링크(`?secondary=pending`) · 엑셀 내려받기 · 일괄 마감이 전부 그 값을 읽는다. 그래서 칩 클릭을 화면이 먼저 받고,
+     * 이 두 축이 아니면 공용(`listChipClick`)으로 넘긴다.
+     *   - 비용 대기 ↔ 2차 가능 = 하나만(다시 누르면 해제). 고르는 칸(2차 전체 · 2차 대기 · 최종 마무리)과 같은 값을 쓴다.
+     *   - 게이트 예외 = 보기용(jin 12-03). 🔀 구 「예외 처리만」 버튼은 켤 때 월 필터를 풀었다 — 칩은 **풀지 않는다**
+     *     (비용 대기 일괄 마감이 귀속월을 고른 상태에서만 되므로, 칩을 누르다 달이 풀리면 버튼이 사라진다).
+     */
+    public function chipClick(string $axis, string $value = '1'): void
     {
-        $this->overrideOnly = ! $this->overrideOnly;
+        if ($axis === 'secondary') {
+            if (in_array($value, ['waiting', 'ready'], true)) {
+                $this->secondaryFilter = $this->secondaryFilter === $value ? '' : $value;
+                $this->resetPage();
+            }
 
-        // 지급보류 토글과 같은 이유로 월 필터를 푼다 — 예외 건은 달과 무관하게 찾는다.
-        if ($this->overrideOnly) {
-            $this->monthFilter = '';
+            return;
         }
+        if ($axis === 'gate') {
+            $this->overrideOnly = ! $this->overrideOnly;
+            $this->resetPage();
 
-        $this->resetPage();
+            return;
+        }
+        $this->listChipClick($axis, $value);
+    }
+
+    /**
+     * 2차 필터 축의 칩 모양 + 건수 — 지금 걸린 다른 필터(검색 · 상태 · 담당자 · 귀속월 · 칩) 안에서 센다.
+     * ⚠️ 이 화면은 wire:poll.30s 다 — **순수 SQL count 세 번**이어야 한다(accessor 금지, secondaryPendingCount 와 같은 이유).
+     *    비용 대기 · 2차 가능 건수는 게이트 예외 칩이 켜져 있으면 그 안에서, 게이트 예외 건수는 고른 2차 상태 안에서 센다
+     *    (= 그 칩을 눌렀을 때 목록에 나올 건수).
+     */
+    #[Computed]
+    public function secondaryChipAxes(): array
+    {
+        $base = fn () => Settlement::query()
+            ->notReservedForLeaverBatch()
+            ->when(! $this->salesmanFilter, fn ($q) => $q->notInLeaverBatch())
+            ->tap(fn ($q) => $this->applySearch($q))
+            ->tap(fn ($q) => $this->applyChipFilters($q))
+            ->when($this->statusFilter, fn ($q) => $q->where('settlement_status', $this->statusFilter))
+            ->when($this->heldOnly, fn ($q) => $q->payoutHeldByUnpaid())
+            ->when($this->salesmanFilter, fn ($q) => $q->where('salesman_id', $this->salesmanFilter))
+            ->when($this->monthFilter, $this->monthScope())
+            ->when($this->dateFrom, fn ($q) => $q->whereHas('vehicle', fn ($q2) => $q2->where('purchase_date', '>=', $this->dateFrom)))
+            ->when($this->dateTo, fn ($q) => $q->whereHas('vehicle', fn ($q2) => $q2->where('purchase_date', '<=', $this->dateTo)));
+        $state = fn (string $which) => $base()->when($this->overrideOnly, fn ($q) => $q->whereNotNull('gate_override_at'))->secondaryFilter($which)->count();
+
+        return [
+            ['axis' => 'secondary', 'chips' => [
+                ['value' => 'waiting', 'label' => __('settlement.secondary.waiting'), 'class' => 'badge badge-amber', 'count' => $state('waiting'),
+                    'title' => __('settlement.secondary_chip.waiting_title'), 'on' => $this->secondaryFilter === 'waiting'],
+                ['value' => 'ready', 'label' => __('settlement.secondary.ready'), 'class' => 'badge badge-green', 'count' => $state('ready'),
+                    'title' => __('settlement.secondary_chip.ready_title'), 'on' => $this->secondaryFilter === 'ready'],
+            ]],
+            ['axis' => 'gate', 'chips' => [
+                ['value' => '1', 'label' => __('settlement.gate.badge'), 'class' => 'badge badge-amber',
+                    'count' => $base()->when($this->secondaryFilter, fn ($q) => $q->secondaryFilter($this->secondaryFilter))->whereNotNull('gate_override_at')->count(),
+                    'title' => __('settlement.secondary_chip.gate_title'), 'on' => $this->overrideOnly],
+            ]],
+        ];
     }
 
     // 2026-05-20 #2 피드백 — 영업담당자별 합계 (인원별 솔팅 + 합계 KPI).
@@ -2050,12 +2103,22 @@ new #[Layout('components.layouts.app')] class extends Component
      * 🔀 2026-10-06 (jin) — 일괄은 **「2차 가능」(지급 뒤 비용 기입됨)만** 닫는다. 「비용 대기」는 미리보기에 건수로만 보이고
      *    단건 [2차 완료]로는 종전대로 닫을 수 있다(추가 비용이 원래 없는 차). `$which='waiting'` 은 그 건수용.
      */
-    private function secondaryCloseTargets(string $which = 'ready')
+    private function secondaryCloseTargets(string $which = 'ready', int $afterId = 0, ?int $limit = null)
+    {
+        return $this->secondaryCloseQuery($which)
+            // ⚠️ salesman 컬럼 제한 금지 (tier) — actual_payout 이 통째로 틀어진다.
+            ->with(['vehicle.finalPayments', 'vehicle.receivableHistories', 'salesman'])
+            ->when($afterId > 0, fn ($q) => $q->where('settlements.id', '>', $afterId))
+            ->orderBy('id')
+            ->when($limit !== null, fn ($q) => $q->limit($limit))
+            ->get();
+    }
+
+    /** 일괄 대상의 조건 한 곳 — 건수(버튼 · 미리보기 · 진행률)와 실제 대상이 같은 조회를 쓴다. */
+    private function secondaryCloseQuery(string $which)
     {
         return Settlement::query()
             ->secondaryFilter($which === 'waiting' ? 'waiting' : 'ready')
-            // ⚠️ salesman 컬럼 제한 금지 (tier) — actual_payout 이 통째로 틀어진다.
-            ->with(['vehicle.finalPayments', 'vehicle.receivableHistories', 'salesman'])
             ->tap(fn ($q) => $this->applySearch($q))
             ->tap(fn ($q) => $this->applyChipFilters($q))
             ->when($this->statusFilter, fn ($q) => $q->where('settlement_status', $this->statusFilter))
@@ -2063,9 +2126,16 @@ new #[Layout('components.layouts.app')] class extends Component
             ->when($this->secondaryFilter, fn ($q) => $q->secondaryFilter($this->secondaryFilter))
             ->when($this->overrideOnly, fn ($q) => $q->whereNotNull('gate_override_at'))
             ->when($this->salesmanFilter, fn ($q) => $q->where('salesman_id', $this->salesmanFilter))
-            ->when($this->monthFilter, $this->monthScope())
-            ->orderBy('id')
-            ->get();
+            ->when($this->monthFilter, $this->monthScope());
+    }
+
+    /**
+     * 이번 일괄이 닫는 쪽 — 「비용 대기」 칩이 켜져 있을 때만 비용 대기, 그 밖엔 종전대로 「2차 가능」
+     * (jin 2026-12-03 «비용대기도 일괄처리 가능하도록. 필터축으로만 가능»).
+     */
+    private function bulkCloseWhich(): string
+    {
+        return $this->secondaryFilter === 'waiting' ? 'waiting' : 'ready';
     }
 
     /**
@@ -2090,26 +2160,21 @@ new #[Layout('components.layouts.app')] class extends Component
 
         // 🔀 2026-11-14 (jin) — 「2차 가능」만 센다. 구: 2차 대기 전체(비용 대기 포함)라 버튼은 (2)인데
         //   창은 「마감할 정산 0건」 — 숫자만 보면 비용 대기까지 마감될 것처럼 보였다. 실제 대상(secondaryCloseTargets)과 같은 축.
-        return Settlement::query()
-            ->secondaryFilter('ready')
-            ->tap(fn ($q) => $this->applySearch($q))
-            ->tap(fn ($q) => $this->applyChipFilters($q))
-            ->when($this->statusFilter, fn ($q) => $q->where('settlement_status', $this->statusFilter))
-            ->when($this->heldOnly, fn ($q) => $q->payoutHeldByUnpaid())
-            ->when($this->secondaryFilter, fn ($q) => $q->secondaryFilter($this->secondaryFilter))
-            ->when($this->overrideOnly, fn ($q) => $q->whereNotNull('gate_override_at'))
-            ->when($this->salesmanFilter, fn ($q) => $q->where('salesman_id', $this->salesmanFilter))
-            ->when($this->monthFilter, $this->monthScope())
-            ->count();
+        // 🔀 2026-12-05 — 「비용 대기」 칩이 켜져 있으면 비용 대기 건수(그때 버튼이 그쪽을 닫는다).
+        return $this->secondaryCloseQuery($this->bulkCloseWhich())->count();
     }
 
     /** 미리보기 -- 닫을 것 / 건너뛸 것(사유 포함). 실행과 같은 secondaryCloseBlocker 를 쓴다. */
     #[Computed]
     public function closeSecondaryPreview(): array
     {
+        $which = $this->bulkCloseWhich();
+        $total = $this->secondaryCloseQuery($which)->count();
         $ready = [];
         $skipped = [];
-        foreach ($this->secondaryCloseTargets() as $s) {
+        $carry = ['count' => 0, 'plus' => 0, 'minus' => 0];
+        // 🐢 비용 대기는 한 달에 수백 건이다(ssancarerp 귀속 10월 430건) — 행마다 실지급액 accessor 를 도는 목록은 앞 N건만 그린다.
+        foreach ($this->secondaryCloseTargets($which, 0, self::CLOSE_PREVIEW_MAX) as $s) {
             $row = [
                 'id' => $s->id,
                 'plate' => $s->vehicle?->vehicle_number ?? '-',
@@ -2124,6 +2189,13 @@ new #[Layout('components.layouts.app')] class extends Component
             ];
             $blocker = $this->secondaryCloseBlocker($s);
             if ($blocker === null) {
+                // 💸 마감하면 생길 이월 · 건당 재평가 — 실행과 같은 계산(2026-12-05, 구: 실행해야만 보였다).
+                $pv = \App\Services\SecondaryCloseService::previewClose($s);
+                $row += $pv;
+                if ($pv['carry'] !== 0) {
+                    $carry['count']++;
+                    $carry[$pv['carry'] > 0 ? 'plus' : 'minus'] += $pv['carry'];
+                }
                 $ready[] = $row;
             } else {
                 $row['reason'] = __($blocker);
@@ -2132,7 +2204,11 @@ new #[Layout('components.layouts.app')] class extends Component
         }
 
         // 💴 「비용 대기」는 대상이 아니다 — 건수로만 보여 준다(§8 #67 건너뛴 것을 숨기지 않는다).
-        return ['ready' => $ready, 'skipped' => $skipped, 'waiting' => $this->secondaryCloseTargets('waiting')->count()];
+        return [
+            'which' => $which, 'total' => $total, 'capped' => $total > self::CLOSE_PREVIEW_MAX,
+            'ready' => $ready, 'skipped' => $skipped, 'carry' => $carry,
+            'waiting' => $which === 'ready' ? $this->secondaryCloseQuery('waiting')->count() : 0,
+        ];
     }
 
     public function openCloseSecondaryModal(): void
@@ -2164,28 +2240,63 @@ new #[Layout('components.layouts.app')] class extends Component
         $this->showCloseSecondaryModal = false;
     }
 
+    /** 일괄 마감 진행 상태 — 한 요청에 CLOSE_CHUNK 건씩 닫고 브라우저가 다음 묶음을 부른다. */
+    public array $closeRun = ['active' => false, 'which' => 'ready', 'cursor' => 0, 'ok' => 0, 'skip' => 0, 'fail' => 0, 'total' => 0];
+
+    /** 미리보기 목록에 그리는 최대 건수 · 한 요청에 닫는 건수(운영 실측 12-03: 한 건 약 0.3초 — 30건 ≈ 9초). */
+    public const CLOSE_PREVIEW_MAX = 150;
+
+    public const CLOSE_CHUNK = 30;
+
     public function closeSecondaryMonth(): void
     {
         abort_unless($this->canCloseSecondary(), 403, __('settlement.forbidden_close'));
 
-        $ok = 0;
-        $skip = 0;
-        $fail = 0;
-        foreach ($this->secondaryCloseTargets() as $s) {
+        $which = $this->bulkCloseWhich();
+        $this->closeRun = ['active' => true, 'which' => $which, 'cursor' => 0, 'ok' => 0, 'skip' => 0, 'fail' => 0,
+            'total' => $this->secondaryCloseQuery($which)->count()];
+        $this->closeSecondaryChunk();
+    }
+
+    /**
+     * 한 묶음 마감 (2026-12-05) — 비용 대기는 한 달에 수백 건이라 한 요청에 다 닫으면 시간 제한에 걸린다.
+     * id 순으로 CLOSE_CHUNK 건을 닫고, 더 있으면 브라우저가 이 메서드를 다시 부른다. 중간에 창을 닫으면 거기서 멈춘다
+     * (닫힌 건은 닫힌 채 · 남은 건은 2차 대기 그대로 — 다시 누르면 이어서 닫는다).
+     */
+    public function closeSecondaryChunk(): void
+    {
+        abort_unless($this->canCloseSecondary(), 403, __('settlement.forbidden_close'));
+        if (! ($this->closeRun['active'] ?? false)) {
+            return;
+        }
+
+        $which = ($this->closeRun['which'] ?? '') === 'waiting' ? 'waiting' : 'ready';
+        $rows = $this->secondaryCloseTargets($which, (int) ($this->closeRun['cursor'] ?? 0), self::CLOSE_CHUNK);
+        foreach ($rows as $s) {
+            $this->closeRun['cursor'] = $s->id;
             if ($this->secondaryCloseBlocker($s) !== null) {
-                $skip++;
+                $this->closeRun['skip']++;
 
                 continue;
             }
             try {
                 $this->closeOne($s);
-                $ok++;
+                $this->closeRun['ok']++;
             } catch (\Throwable $e) {
-                $fail++;
+                $this->closeRun['fail']++;
                 report($e);
             }
         }
+        unset($this->settlements, $this->salesmanSummaries, $this->closeSecondaryPreview, $this->secondaryChipAxes, $this->secondaryPendingCount);
 
+        if ($rows->count() >= self::CLOSE_CHUNK) {
+            $this->js('$wire.closeSecondaryChunk()');   // 다음 묶음
+
+            return;
+        }
+
+        ['ok' => $ok, 'skip' => $skip, 'fail' => $fail] = $this->closeRun;
+        $this->closeRun['active'] = false;
         $this->showCloseSecondaryModal = false;
         unset($this->settlements, $this->salesmanSummaries, $this->closeSecondaryPreview);
 
@@ -2279,11 +2390,6 @@ new #[Layout('components.layouts.app')] class extends Component
             class="rounded border px-2.5 py-1.5 text-sm font-medium {{ $heldOnly ? 'border-red-300 bg-red-50 text-red-700' : 'border-gray-300 bg-white text-gray-500 hover:bg-gray-50' }}">
         {{ __('settlement.held.filter') }}
     </button>
-    {{-- 게이트 예외 (jin 2026-09-12) — 사유를 달고 통과시킨 정산만 --}}
-    <button type="button" wire:click="toggleOverrideOnly"
-            class="rounded border px-2.5 py-1.5 text-sm font-medium {{ $overrideOnly ? 'border-amber-300 bg-amber-50 text-amber-700' : 'border-gray-300 bg-white text-gray-500 hover:bg-gray-50' }}">
-        {{ __('settlement.gate.filter') }}
-    </button>
     {{-- 🔽 드롭박스콤보공용 (jin 2026-11-22 «지금 할 때 하는 게 낫지 않나») — 담당자도 치면서 찾는다. 비우면(×) 전체. --}}
     <x-erp.combobox wire:key="stl-sm-filter-{{ $salesmanFilter }}" model="salesmanFilter" :options="$this->salesmen"
         :selected="$salesmanFilter" empty-value="0" placeholder="{{ __('settlement.filter_all_salesman') }}" class="w-40" deferred />
@@ -2307,6 +2413,9 @@ new #[Layout('components.layouts.app')] class extends Component
     <span class="text-gray-400 text-sm">~</span>
     <input wire:model="dateTo" type="date" class="input-filter" />
     </x-erp.search-bar>
+    {{-- 🏷️ 2차 필터 축 (jin 2026-12-03 · 12-05) — 비용 대기 · 2차 가능 · 게이트 예외 + 건수. 구 「예외 처리만」 버튼이 이리로 왔다.
+         「비용 대기」를 켜고 귀속월을 고르면 일괄 마감 버튼이 비용 대기를 닫는다. --}}
+    <x-erp.filter-chips :axes="$this->secondaryChipAxes" />
     <x-erp.filter-chips :axes="$this->chipAxes()" />
     {{-- 엑셀 내려받기 (jin 2026-08-03) — 화면 필터 그대로. 영업담당자별 시트로 나뉘고 첫 시트가 요약.
          "전체(필터 무시)" 범위는 일부러 안 만든다 — 화면에서 본 것과 다른 게 나오면 대조가 무의미(SKILLS §14). --}}
@@ -2343,7 +2452,7 @@ new #[Layout('components.layouts.app')] class extends Component
     @if($this->secondaryPendingCount > 0)
     <button wire:click="openCloseSecondaryModal"
             class="rounded-md border border-violet-500 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-50">
-        {{ __('settlement.batch.close_secondary', ['count' => $this->secondaryPendingCount]) }}</button>
+        {{ __($secondaryFilter === 'waiting' ? 'settlement.batch.close_secondary_waiting' : 'settlement.batch.close_secondary', ['count' => $this->secondaryPendingCount]) }}</button>
     @endif
     @if(auth()->user()->canSubmitPayoutBatch() && $monthFilter !== '')
     {{-- 승인큐 이동링크 제거 (2026-07-07 jin) — 사이드바 정산그룹 「승인큐」 메뉴로 접근. 여기선 헷갈림만 유발. --}}
@@ -2594,18 +2703,37 @@ new #[Layout('components.layouts.app')] class extends Component
 <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-3" wire:key="close-secondary-modal">
     <div class="card max-h-[90vh] w-full max-w-2xl overflow-y-auto">
         <div class="flex items-center justify-between">
-            <h3 class="text-sm font-bold text-gray-800">{{ __('settlement.batch.close_modal_title', ['month' => $monthFilter]) }}</h3>
+            <h3 class="text-sm font-bold text-gray-800" data-close-which="{{ $cp['which'] }}">{{ __($cp['which'] === 'waiting' ? 'settlement.batch.close_modal_title_waiting' : 'settlement.batch.close_modal_title', ['month' => $monthFilter]) }}</h3>
             <x-erp.modal-close wire:click="closeCloseSecondaryModal" />
         </div>
 
         <div class="mt-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800">
             {{ __('settlement.batch.close_warning') }}
+            @if($cp['which'] === 'waiting')
+            <div class="mt-1 font-semibold">{{ __('settlement.batch.close_waiting_warning') }}</div>
+            @endif
+            @if($overrideOnly)
+            <div class="mt-1">{{ __('settlement.batch.close_gate_only_note') }}</div>
+            @endif
         </div>
 
         {{-- 닫을 것 --}}
         <div class="mt-3">
             <div class="section-header"><span class="section-dot bg-violet-500"></span>
-                <span class="section-title">{{ __('settlement.batch.close_ready', ['count' => count($cp['ready'])]) }}</span></div>
+                <span class="section-title">{{ __('settlement.batch.close_ready', ['count' => $cp['capped'] ? $cp['total'] : count($cp['ready'])]) }}</span></div>
+            @if($cp['capped'])
+            <div class="mt-1 px-1.5 text-[11px] text-gray-500" data-close-capped>{{ __('settlement.batch.close_capped', ['shown' => count($cp['ready']) + count($cp['skipped']), 'total' => $cp['total']]) }}</div>
+            @endif
+            {{-- 💸 마감하면 생길 이월 (2026-12-05) — 구: 실행해야만 보였다(12-03 사내직원 건당 재평가 −50,000 한 건). --}}
+            @if(count($cp['ready']) > 0)
+            <div class="mt-1 rounded-md bg-gray-50 px-2.5 py-1.5 text-[11px] text-gray-700" data-close-carry>
+                @if($cp['carry']['count'] === 0)
+                {{ __('settlement.batch.close_carry_none') }}
+                @else
+                {{ __('settlement.batch.close_carry_summary', ['count' => $cp['carry']['count'], 'plus' => number_format($cp['carry']['plus']), 'minus' => number_format(abs($cp['carry']['minus']))]) }}
+                @endif
+            </div>
+            @endif
             @if(count($cp['ready']) === 0)
             <div class="mt-1 px-1.5 py-1 text-xs text-gray-500">{{ __('settlement.batch.close_ready_none') }}</div>
             @else
@@ -2622,6 +2750,14 @@ new #[Layout('components.layouts.app')] class extends Component
                         </td>
                         <td class="py-1 text-gray-500">{{ $row['salesman'] }}</td>
                         <td class="py-1 text-right font-mono text-gray-700">&#8361;{{ number_format($row['payout']) }}</td>
+                        <td class="whitespace-nowrap py-1 pl-2 text-right text-[11px]">
+                            @if(($row['carry'] ?? 0) !== 0)
+                            <span class="font-mono {{ $row['carry'] > 0 ? 'text-blue-700' : 'text-rose-600' }}">{{ __('settlement.batch.close_row_carry', ['amount' => ($row['carry'] > 0 ? '+' : '−').number_format(abs($row['carry']))]) }}</span>
+                            @endif
+                            @if(($row['per_unit_to'] ?? null) !== null)
+                            <div class="text-gray-500">{{ __('settlement.batch.close_row_retier', ['from' => number_format($row['per_unit_from']), 'to' => number_format($row['per_unit_to'])]) }}</div>
+                            @endif
+                        </td>
                     </tr>
                     @endforeach
                     </tbody>
@@ -2656,14 +2792,21 @@ new #[Layout('components.layouts.app')] class extends Component
         </div>
         @endif
 
+        {{-- ⏳ 여러 묶음으로 나눠 닫는 동안 (2026-12-05) — 버튼을 잠그고 어디까지 왔는지 보여 준다. --}}
+        @if($closeRun['active'])
+        <div class="mt-4 rounded-md border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-medium text-violet-800" data-close-running>
+            {{ __('settlement.batch.close_running', ['done' => $closeRun['ok'] + $closeRun['skip'] + $closeRun['fail'], 'total' => $closeRun['total']]) }}
+        </div>
+        @else
         <div class="mt-4 flex justify-end gap-2">
             <button type="button" wire:click="closeCloseSecondaryModal"
                     class="rounded-md border border-gray-300 px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-50">
                 {{ __('settlement.batch.close_cancel') }}</button>
-            <button type="button" wire:click="closeSecondaryMonth" @disabled(count($cp['ready']) === 0)
+            <button type="button" wire:click="closeSecondaryMonth" wire:loading.attr="disabled" wire:target="closeSecondaryMonth" @disabled(count($cp['ready']) === 0)
                     class="rounded-md bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-40">
-                {{ __('settlement.batch.close_apply', ['count' => count($cp['ready'])]) }}</button>
+                {{ __('settlement.batch.close_apply', ['count' => $cp['capped'] ? $cp['total'] : count($cp['ready'])]) }}</button>
         </div>
+        @endif
     </div>
 </div>
 @endif

@@ -42,6 +42,16 @@ return [
 
         // Bulk secondary settlement close (jin 2026-08-26)
         'close_secondary' => 'Close secondary (month) (:count)',
+        'close_secondary_waiting' => 'Close awaiting-costs (month) (:count)',
+        'close_modal_title_waiting' => 'Close awaiting-costs settlements - :month',
+        'close_waiting_warning' => '“Awaiting costs” rows have no cost entered after payout. Once closed, costs that arrive later are not reflected in the salesman settlement.',
+        'close_gate_only_note' => 'The “Gate override” chip is on — only overridden settlements are included.',
+        'close_capped' => 'Showing the first :shown rows only — :total will be closed. The carryover estimate below covers the rows shown.',
+        'close_carry_none' => 'No settlement produces a carryover on close.',
+        'close_carry_summary' => ':count settlement(s) produce a carryover — owed to salesman +₩:plus / owed back −₩:minus. It goes into the next payout batch as “unconsumed carryover”.',
+        'close_row_carry' => 'Carryover :amount',
+        'close_row_retier' => 'Per-unit :from → :to',
+        'close_running' => 'Processing :done / :total. Keep this window open until it finishes.',
         'close_modal_title' => 'Close secondary settlements - :month',
         'close_warning' => 'Closing is irreversible. Closed vehicles lock their accounting columns and payments; changing them afterwards requires a per-vehicle ledger unlock (management approval).',
         'close_ready' => ':count settlement(s) to close',
@@ -188,6 +198,11 @@ return [
         'waiting' => 'Awaiting costs',
     ],
     'filter_all_secondary' => 'All 2nd',
+    'secondary_chip' => [
+        'waiting_title' => 'Only settlements with no cost entered after payout. Pick a month to close them in bulk.',
+        'ready_title' => 'Only settlements whose costs were entered after payout and can be closed.',
+        'gate_title' => 'Only settlements passed with a gate override reason.',
+    ],
     'filter_secondary_ready_title' => '2nd ready = pending rows whose vehicle costs (towing, licence, deregistration…) were entered after payout. Bulk closing only closes these.',
 
     'summary_title' => 'Totals by salesman',

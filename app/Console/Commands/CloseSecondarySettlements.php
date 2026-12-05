@@ -83,7 +83,8 @@ class CloseSecondarySettlements extends Command
             // 「그 달까지」 = 다음 달 1일 **미만**으로 비교한다 — SQLite 는 날짜 칸을 'Y-m-d 00:00:00' 로 저장해 `<= 'Y-m-01'` 이 그 달을 놓친다.
             ->when($until !== '', fn ($q) => $q->whereNotNull('attributed_month')
                 ->where('attributed_month', '<', Carbon::parse($until.'-01')->addMonth()->toDateString()))
-            ->with(['vehicle', 'salesman'])
+            // 미리보기가 행마다 실지급액 · 건당 재평가를 읽는다 — 입금 줄 · 회수 기록 · 바이어를 같이 싣는다(안 실으면 행마다 쿼리).
+            ->with(['vehicle.finalPayments', 'vehicle.receivableHistories', 'salesman'])
             ->orderBy('id')
             ->get();
 
@@ -104,10 +105,12 @@ class CloseSecondarySettlements extends Command
             if ($apply) {
                 [, $carry] = SecondaryCloseService::closeOne($s, $withCarryover);
             } else {
-                // 미리보기 — 화면의 이월 미리보기와 같은 식(사내직원 등급 재평가분은 실행 때만 반영된다).
-                $carry = (! $withCarryover || $s->confirmed_snapshot === null)
-                    ? 0
-                    : (int) round((float) $s->actual_payout - (float) ($s->confirmed_snapshot['actual_payout'] ?? 0));
+                // 미리보기 — 실행과 같은 계산(SecondaryCloseService::previewClose, 사내직원 건당 재평가분 포함 · 2026-12-05).
+                $pv = SecondaryCloseService::previewClose($s, $withCarryover);
+                $carry = $pv['carry'];
+                if ($pv['per_unit_to'] !== null) {
+                    $this->line(sprintf('  건당 재평가 %s → %s — %s (정산 #%d)', number_format($pv['per_unit_from']), number_format($pv['per_unit_to']), $s->vehicle?->vehicle_number ?? '-', $s->id));
+                }
             }
             $closed++;
             if ($carry !== 0) {

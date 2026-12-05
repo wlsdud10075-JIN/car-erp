@@ -833,6 +833,7 @@ new #[Layout('components.layouts.app')] class extends Component {
         if ($this->editingId) {
             $buyer = Buyer::findOrFail($this->editingId);
             $wasInherited = (bool) $buyer->is_inherited;
+            $wasInheritedFrom = $buyer->inherited_from_salesman_id;
             $wasDomestic = (bool) $buyer->is_domestic;
             $wasB2b = (bool) $buyer->is_b2b_partner;
             $wasDeal = ['is_dp' => (bool) $buyer->is_dp, 'is_fd' => (bool) $buyer->is_fd];
@@ -847,6 +848,11 @@ new #[Layout('components.layouts.app')] class extends Component {
             // 승계 표시는 정산액(건당 5만)을 바꾸므로 변경 이력을 남긴다 (Buyer 엔 감사 훅이 없어 여기서 직접).
             if (array_key_exists('is_inherited', $data) && $wasInherited !== $this->is_inherited) {
                 \App\Models\AuditLog::recordChange($buyer, 'is_inherited', $wasInherited, $this->is_inherited);
+            }
+            // 「승계 전 담당자」도 건당액을 바꾼다 — 그 사람의 정산은 승계 단가(5만)가 아니다(Settlement::isInheritedBuyerDeal).
+            //   2026-12-04: 지급 뒤 이 칸이 바뀌어 2차 마감 때 +50,000 이월이 났는데 언제 누가 바꿨는지 기록이 없었다(값 = 영업담당자 번호).
+            if (array_key_exists('inherited_from_salesman_id', $data) && (int) $wasInheritedFrom !== (int) $data['inherited_from_salesman_id']) {
+                \App\Models\AuditLog::recordChange($buyer, 'inherited_from_salesman_id', $wasInheritedFrom, $data['inherited_from_salesman_id']);
             }
             // 내수 지정은 그 바이어로 파는 모든 차의 정산 공식을 바꾼다 — 누가 언제 켰는지 남긴다.
             if (array_key_exists('is_domestic', $data) && $wasDomestic !== $this->is_domestic) {

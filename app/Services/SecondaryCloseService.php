@@ -31,6 +31,35 @@ class SecondaryCloseService
     }
 
     /**
+     * 마감하면 어떻게 되나 — **쓰지 않고** 이월과 건당 재평가를 미리 계산한다 (2026-12-05).
+     *
+     * 12-03 일괄 마감에서 미리보기는 6건 −162,646 인데 실행은 7건 −212,646 이었다 — 사내직원 건당액이 마감 때 다시 매겨지는
+     * 건(10만 → 5만)을 미리보기가 못 봤다. 화면 일괄 마감 창과 콘솔 미리보기가 이 함수를 같이 쓴다.
+     * `closeOne()` 과 같은 순서(재평가 → 실지급액 − 지급 때 박제값)이고, 실지급액 accessor 는 2차 상태를 보지 않으므로
+     * 재평가된 건당액을 사본에 얹어 읽으면 실행 결과와 같다(가드 `SecondaryClosePreviewTest`).
+     *
+     * @return array{carry: int, per_unit_from: int|null, per_unit_to: int|null}
+     */
+    public static function previewClose(Settlement $settlement, bool $withCarryover = true): array
+    {
+        $out = ['carry' => 0, 'per_unit_from' => null, 'per_unit_to' => null];
+        if (! $withCarryover || $settlement->confirmed_snapshot === null) {
+            return $out;
+        }
+        $work = $settlement;
+        $retiered = $settlement->retieredPerUnitAtClose();
+        if ($retiered !== null && $settlement->per_unit_amount !== null && $retiered !== (int) $settlement->per_unit_amount) {
+            $out['per_unit_from'] = (int) $settlement->per_unit_amount;
+            $out['per_unit_to'] = $retiered;
+            $work = clone $settlement;   // 저장하지 않는 사본 — 관계(차량 · 담당자)는 그대로 물려받는다
+            $work->per_unit_amount = $retiered;
+        }
+        $out['carry'] = (int) $work->actual_payout - (int) ($settlement->confirmed_snapshot['actual_payout'] ?? 0);
+
+        return $out;
+    }
+
+    /**
      * 한 건 마감 — 가드는 **호출 전에** `blocker()` 로 통과시킬 것.
      *
      * @param  bool  $withCarryover  false = 이월을 만들지 않는다(사내직원 등급 재평가도 건너뛴다). 화면에는 이 길이 없다 —

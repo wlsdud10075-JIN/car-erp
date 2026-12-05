@@ -45,12 +45,22 @@ return [
 
         // 2차 정산 완료 일괄 (jin 2026-08-26)
         'close_secondary' => '이 달 2차 일괄 마감 (:count)',
+        'close_secondary_waiting' => '이 달 비용 대기 일괄 마감 (:count)',
+        'close_modal_title_waiting' => ':month 비용 대기 일괄 마감',
+        'close_waiting_warning' => '「비용 대기」는 지급 뒤 비용이 적히지 않은 정산입니다. 닫으면 나중에 온 명세서 비용은 담당자 정산에 반영되지 않습니다.',
+        'close_gate_only_note' => '「게이트 예외」 칩이 켜져 있어 예외 처리된 정산만 대상입니다.',
+        'close_capped' => '목록은 앞 :shown건만 보여 줍니다 — 마감 대상은 전체 :total건입니다. 아래 이월 예상도 보이는 건만 계산한 값입니다.',
+        'close_carry_none' => '마감해도 이월이 생기는 정산이 없습니다.',
+        'close_carry_summary' => '이월이 생기는 정산 :count건 — 더 줄 돈 +₩:plus / 돌려받을 돈 −₩:minus. 다음 월정산에 「미청산 이월」로 실립니다.',
+        'close_row_carry' => '이월 :amount',
+        'close_row_retier' => '건당 :from → :to',
+        'close_running' => ':done / :total건 처리 중입니다. 끝날 때까지 이 창을 닫지 마세요.',
         'close_modal_title' => ':month 2차 정산 완료 일괄',
         'close_warning' => '2차 마감은 되돌릴 수 없습니다. 마감된 차량은 회계 컬럼·잔금이 잠기고, 고치려면 차량별 [회계 재조정](관리 승인)이 필요합니다.',
         'close_ready' => '마감할 정산 :count건',
         'close_ready_none' => '지금 마감할 수 있는 정산이 없습니다.',
         'close_skipped' => '건너뛸 정산 :count건',
-        'close_waiting' => '비용 대기 :count건은 대상이 아닙니다 — 지급 뒤 비용 칸이 기입되면 「2차 가능」으로 올라옵니다. 추가 비용이 없는 차는 행의 [2차 완료]로 닫으세요.',
+        'close_waiting' => '비용 대기 :count건은 이번 대상이 아닙니다 — 지급 뒤 비용 칸이 기입되면 「2차 가능」으로 올라옵니다. 추가 비용이 없는 차는 「비용 대기」 칩을 켜고 일괄 마감하거나 행의 [2차 완료]로 닫으세요.',
         // 💸 미청산 이월 자동 조정 (jin 2026-10-06) — 2차 마감 차액이 담당자별 한 줄로 배치에 들어간다
         'modal_carryover' => '미청산 이월 자동 반영',
         'modal_held' => '지급보류분 자동 반영',
@@ -197,6 +207,11 @@ return [
         'waiting' => '비용 대기',
     ],
     'filter_all_secondary' => '2차 전체',
+    'secondary_chip' => [
+        'waiting_title' => '지급 뒤 비용이 아직 적히지 않은 정산만 봅니다. 귀속월을 고르면 일괄 마감할 수 있습니다.',
+        'ready_title' => '지급 뒤 비용이 적혀 2차 정산을 마감할 수 있는 정산만 봅니다.',
+        'gate_title' => '미수 · 운임 미확정을 사유를 달고 통과시킨 정산만 봅니다.',
+    ],
     'filter_secondary_ready_title' => '2차 가능 = 지급 뒤 비용 칸(탁송·면허·말소 등)이 기입된 2차 대기 건. 일괄 2차 마감은 이것만 닫습니다.',
 
     'summary_title' => '영업담당자별 합계',
