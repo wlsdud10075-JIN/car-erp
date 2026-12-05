@@ -92,4 +92,9 @@ return [
     'err_hold_one_car' => 'Check exactly one vehicle to hold with (now :count).',
     'file_count' => ':count / :max · files upload as soon as you pick them (no Save needed).',
     'file_pending' => ':count file(s) picked — they upload with the item when you press Save.',
+    'hold_release_title' => 'Release this hold?',
+    'hold_release_unpaid_a' => 'This item still has an unpaid balance of',
+    'hold_release_unpaid_b' => '. Releasing the hold also lifts the B/L block on this vehicle.',
+    'hold_release_paid' => 'This item is fully paid.',
+    'hold_release_note' => 'The item and its balance stay as they are. The vehicle and the item will show separately in searches, and the change is recorded in the audit log.',
 ];

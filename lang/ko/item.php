@@ -92,4 +92,9 @@ return [
     'err_hold_one_car' => '묶을 차량을 1대만 체크해 주세요(지금 :count대).',
     'file_count' => ':count / :max건 · 고르면 바로 올라갑니다(저장 버튼과 무관).',
     'file_pending' => '고른 파일 :count건 — [저장]을 누르면 품목과 같이 올라갑니다.',
+    'hold_release_title' => '묶음을 푸시겠습니까?',
+    'hold_release_unpaid_a' => '이 품목에는 아직 미수',
+    'hold_release_unpaid_b' => ' 가 남아 있습니다. 묶음을 풀면 이 차의 B/L 차단도 함께 풀립니다.',
+    'hold_release_paid' => '이 품목의 대금은 다 받았습니다.',
+    'hold_release_note' => '풀어도 품목과 미수는 그대로 남습니다. 검색에서 차와 품목이 따로 나오게 되고, 누가 풀었는지는 변경 기록에 남습니다.',
 ];

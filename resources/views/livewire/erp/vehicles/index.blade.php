@@ -10310,6 +10310,7 @@ function vehicleColumnsToggle(columns, serverKnows) {
     tab: 'basic',
     dirty: false,
     confirmOpen: false,
+    holdAsk: null,   // 🧩 묶음 풀기 확인 — { id, item, no, unpaid }
     lightbox: { open: false, url: '', name: '', kind: '', items: [], index: 0 },
     // 같은 사진 칸(data-lightbox-group)의 미리보기들을 모아 좌우로 넘긴다 — jin 2026-10-22
     openLightbox(url, name, kind, el) {
@@ -10605,7 +10606,11 @@ function vehicleColumnsToggle(columns, serverKnows) {
                             @else
                                 <span>{{ __('item.status_done') }}</span>
                             @endif
-                            <button type="button" wire:click="releaseHold({{ $hi->id }})" wire:confirm="{{ __('item.hold_release') }}?" class="rounded border border-current px-1.5 py-0.5 text-[10px] font-bold">{{ __('item.hold_release') }}</button>
+                            <button type="button" data-hold-release
+                                    @click="holdAsk = { id: {{ $hi->id }}, item: {{ \Illuminate\Support\Js::from((string) $hi->item_name) }}, no: {{ \Illuminate\Support\Js::from((string) $hi->vehicle_number) }}, unpaid: {{ \Illuminate\Support\Js::from($hi->sale_unpaid_amount > 0 ? $hi->currency.' '.number_format((float) $hi->sale_unpaid_amount, $hi->currency === 'KRW' ? 0 : 2) : '') }} }"
+                                    class="ml-auto inline-flex items-center gap-1 rounded-md px-3 py-1.5 text-xs font-bold text-white shadow-sm {{ $held['all_paid'] ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700' }}">
+                                🔓 {{ __('item.hold_release') }}
+                            </button>
                         </li>
                     @endforeach
                 </ul>
@@ -13046,6 +13051,24 @@ function vehicleColumnsToggle(columns, serverKnows) {
     </div>
 
 </div>{{-- /panel --}}
+
+{{-- 🧩 묶음 풀기 확인 (jin 2026-12-05 «묶음 풀기? 이게 뭐야 — 차량 · 품목명이 나오고 묶음을 푸시겠습니까 해야지») --}}
+<div x-show="holdAsk" x-cloak x-transition.opacity class="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-3" @click.self="holdAsk = null" data-hold-confirm>
+    <div class="card mx-4 max-h-[90vh] w-full max-w-md overflow-y-auto shadow-2xl">
+        <h3 class="text-base font-semibold text-gray-900">{{ __('item.hold_release_title') }}</h3>
+        <dl class="mt-3 space-y-1.5 rounded-md bg-gray-50 px-3 py-2 text-sm">
+            <div class="flex gap-2"><dt class="w-12 shrink-0 text-gray-500">{{ __('item.kind_car') }}</dt><dd class="font-mono font-semibold text-gray-900">{{ $vehicle_number }}</dd></div>
+            <div class="flex gap-2"><dt class="w-12 shrink-0 text-gray-500">{{ __('item.kind_item') }}</dt><dd class="text-gray-900"><span class="font-semibold" x-text="holdAsk?.item"></span> <span class="font-mono text-xs text-gray-500" x-text="holdAsk?.no"></span></dd></div>
+        </dl>
+        <p class="mt-3 text-sm text-red-700" x-show="holdAsk?.unpaid">{{ __('item.hold_release_unpaid_a') }} <b x-text="holdAsk?.unpaid"></b>{{ __('item.hold_release_unpaid_b') }}</p>
+        <p class="mt-3 text-sm text-gray-600" x-show="holdAsk && ! holdAsk.unpaid">{{ __('item.hold_release_paid') }}</p>
+        <p class="mt-1 text-xs text-gray-500">{{ __('item.hold_release_note') }}</p>
+        <div class="mt-5 flex justify-end gap-2">
+            <button type="button" @click="holdAsk = null" class="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-600 hover:bg-gray-50" data-hold-confirm-cancel>{{ __('vehicle.modal.cancel') }}</button>
+            <button type="button" @click="$wire.releaseHold(holdAsk.id); holdAsk = null" class="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700" data-hold-confirm-ok>{{ __('item.hold_release') }}</button>
+        </div>
+    </div>
+</div>
 
 {{-- 차량 첨부 미리보기 라이트박스 (이미지·PDF) --}}
 <div x-show="lightbox.open" x-cloak x-transition.opacity
