@@ -796,7 +796,7 @@ new #[Layout('components.layouts.app')] class extends Component
             return collect();
         }
 
-        return Vehicle::query()
+        return Vehicle::query()->cars()   // 품목은 정산을 만들지 않는다
             ->where('vehicle_number', 'like', SearchTerm::like($this->vehicleSearch))
             ->with('salesman:id,name')
             ->limit(8)

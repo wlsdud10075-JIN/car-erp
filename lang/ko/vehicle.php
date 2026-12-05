@@ -73,6 +73,7 @@ return [
         'blocked_bl_no_loading_location' => '반입지 미입력 — 수출 탭에서 먼저 입력',
         'blocked_bl_no_sale_price' => '판매가 미입력 — 미수율을 평가할 수 없음',
         'blocked_bl_unpaid' => '잔금 미완납 — 완납 또는 「B/L 발행」 미입금 우회 승인 필요',
+        'blocked_bl_hold_unpaid' => '묶인(홀딩) 품목의 미수가 남음 — 품목 완납 · 묶음 풀기 또는 「B/L 발행」 미입금 우회 승인 필요',
         'type_deregistration' => '말소증 (차량마다 다른 파일)',
         'over_max' => '대상 :count대 — 말소증은 한 번에 :max대까지입니다. 선택을 줄여주세요.',
         'picked' => '파일 :count개 담김',

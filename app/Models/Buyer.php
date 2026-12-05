@@ -381,7 +381,8 @@ class Buyer extends Model
             return [];
         }
 
-        $vehicles = Vehicle::whereIn('buyer_id', $buyerIds)
+        // 🧩 품목(부품 · 기타)의 미수는 바이어 미수율 락 계산에 넣지 않는다(jin 2026-12-02) — 아래 receivableGauge() · 바이어 화면도 같은 집합.
+        $vehicles = Vehicle::whereIn('buyer_id', $buyerIds)->cars()
             ->with('purchaseBalancePayments')   // 여력의 '사용' 분자 — 없으면 차량당 1쿼리
             ->get([
                 'id', 'buyer_id', 'sale_price', 'transport_fee', 'sale_other_costs',
@@ -435,7 +436,7 @@ class Buyer extends Model
     {
         // purchaseBalancePayments = 여력의 '사용' 분자. eager load 안 하면 차량당 1쿼리.
         return static::computeReceivableGauge(
-            $this->vehicles()->with('purchaseBalancePayments')->get(),
+            $this->vehicles()->cars()->with('purchaseBalancePayments')->get(),
             LockThresholdResolver::threshold($this, 'purchase_registration'),
             $this->effectiveUnsecuredLimit(),   // 기능 토글 반영 — 화면과 게이트가 같은 값을 본다
             LockThresholdResolver::threshold($this, 'shipping_entry'),

@@ -619,7 +619,7 @@ new #[Layout('components.layouts.app')] class extends Component {
         $ids = $this->scopeIds();
 
         // 안건 J 본격 (2026-05-20) — v2/v3 호환. progress_status_cache 단일 출처.
-        return Vehicle::query()
+        return Vehicle::query()->cars()   // 진행중 「차량」 목록 — 품목 제외
             ->whereNull('deleted_at')
             ->where(fn ($q) => $q
                 ->where('progress_status_cache', '!=', '거래완료')
@@ -669,12 +669,13 @@ new #[Layout('components.layouts.app')] class extends Component {
             ->when($sid, fn ($q) => $q->where('salesman_id', $sid));
 
         // 안건 J 본격 (2026-05-20) — v2/v3 호환. progress_status_cache 단일 출처.
-        $active = (clone $base)->where(fn ($q) => $q
+        // 🧩 대수 KPI 는 차량만 센다(품목 제외) — 아래 할 일의 돈 큐는 품목도 포함한다.
+        $active = (clone $base)->cars()->where(fn ($q) => $q
             ->where('progress_status_cache', '!=', '거래완료')
             ->orWhereNull('progress_status_cache'))->count();
-        $monthBuy = (clone $base)->whereBetween('purchase_date', [$ms, $me])->count();
-        $monthSale = (clone $base)->where('sale_price', '>', 0)->whereBetween('sale_date', [$ms, $me])->count();
-        $monthDone = (clone $base)->where('progress_status_cache', '거래완료')->whereBetween('updated_at', [$ms.' 00:00:00', $me.' 23:59:59'])->count();
+        $monthBuy = (clone $base)->cars()->whereBetween('purchase_date', [$ms, $me])->count();
+        $monthSale = (clone $base)->cars()->where('sale_price', '>', 0)->whereBetween('sale_date', [$ms, $me])->count();
+        $monthDone = (clone $base)->cars()->where('progress_status_cache', '거래완료')->whereBetween('updated_at', [$ms.' 00:00:00', $me.' 23:59:59'])->count();
         $monthLabel = app()->getLocale() === 'en' ? now()->format('M') : now()->format('n').'월';
         $unit = __('dashboard.unit_vehicle');
 
@@ -884,7 +885,7 @@ new #[Layout('components.layouts.app')] class extends Component {
 
         $stuckDate = now()->subDays(30)->toDateString();
         // 안건 J 본격 (2026-05-20) — v2/v3 호환.
-        $stuckCount = Vehicle::query()->whereNull('deleted_at')
+        $stuckCount = Vehicle::query()->cars()->whereNull('deleted_at')
             ->where(fn ($q) => $q
                 ->where('progress_status_cache', '!=', '거래완료')
                 ->orWhereNull('progress_status_cache'))

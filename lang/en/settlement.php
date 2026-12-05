@@ -174,6 +174,7 @@ return [
             'already_exists' => 'Settlement already exists',
             'freight_unconfirmed' => 'Freight not confirmed',
             'domestic_zero' => 'Domestic margin is zero',
+            'item' => 'Item (no settlement)',
         ],
     ],
     'filter_all_salesman' => 'All salesmen',

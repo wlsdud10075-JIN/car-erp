@@ -82,7 +82,7 @@ class AlimtalkDailySummary extends Command
         $monthEnd = now()->endOfMonth()->toDateString();
 
         // 이번 달 매출 — 관리자 대시보드 방식(KRW→sale_price / 외화→×rate, 환율0 외화 제외).
-        $saleRows = Vehicle::query()
+        $saleRows = Vehicle::query()->cars()   // 품목은 매출 · 판매 대수에 넣지 않는다
             ->where('sale_price', '>', 0)
             ->whereBetween('sale_date', [$monthStart, $monthEnd])
             ->get(['sale_price', 'currency', 'exchange_rate']);
@@ -91,7 +91,7 @@ class AlimtalkDailySummary extends Command
             : (int) ((float) $v->sale_price * (float) ($v->exchange_rate ?? 0)));
 
         // 선적대기 = 완납 + 아직 안 떠남(출고일도 B/L 도 없음). 돈은 다 받았고 나가기만 하면 된다.
-        $waiting = Vehicle::query()->where('sale_price', '>', 0)->notDeparted()
+        $waiting = Vehicle::query()->cars()->where('sale_price', '>', 0)->notDeparted()
             ->where(fn ($q) => $q->where('sale_unpaid_amount_krw_cache', '<=', 0)
                 ->orWhereNull('sale_unpaid_amount_krw_cache'))
             ->count();
@@ -100,7 +100,7 @@ class AlimtalkDailySummary extends Command
         //   미수율 accessor 는 행별 computed 라 SQL 로 못 거른다 → 후보를 좁힌 뒤 PHP 로 판정한다.
         //   ⚠️ 임계는 **차량마다 그 바이어 기준**이다(jin 2026-08-21 바이어별 락). 루프 밖에서 1회
         //      계산해 넘기면 재정의가 조용히 무시된다 — buyer 를 eager load 해 추가 쿼리를 막는다.
-        $selling = Vehicle::query()->where('sale_price', '>', 0)->notDeparted()
+        $selling = Vehicle::query()->cars()->where('sale_price', '>', 0)->notDeparted()
             ->where('sale_unpaid_amount_krw_cache', '>', 0)
             ->with('buyer')
             ->get()

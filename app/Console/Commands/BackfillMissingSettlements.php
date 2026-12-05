@@ -59,7 +59,7 @@ class BackfillMissingSettlements extends Command
          * ⚠️ **순수 확대다** — 구 조건이 뽑던 차는 한 대도 안 빠진다(가드가 그걸 단언한다, §8 #55).
          *    `sale_price > 0` + 완납이면 진행상태는 그 다섯 중 하나뿐이라 엉뚱한 차가 들어오지 않는다.
          */
-        $candidates = Vehicle::query()
+        $candidates = Vehicle::query()->cars()   // 품목은 정산을 만들지 않는다
             ->where('sale_price', '>', 0)
             ->whereNotNull('salesman_id')
             ->whereDoesntHave('settlements')
@@ -68,7 +68,7 @@ class BackfillMissingSettlements extends Command
             ->filter(fn (Vehicle $v) => $v->sale_unpaid_amount <= 0);   // 완납만
 
         // 담당자 없는 누락분도 같은 범위로 센다 — 한쪽만 넓히면 «후보는 늘었는데 경고는 그대로» 가 된다.
-        $noSalesman = Vehicle::query()
+        $noSalesman = Vehicle::query()->cars()
             ->where('sale_price', '>', 0)
             ->whereNull('salesman_id')
             ->whereDoesntHave('settlements')

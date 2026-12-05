@@ -255,6 +255,9 @@ new #[Layout('components.layouts.app')] class extends Component
             ->when($ids !== null, fn ($q) => $q->whereIn('salesman_id', $ids))
             ->when($this->dateFrom, fn ($q) => $q->where($col, '>=', $this->dateFrom))
             ->when($this->dateTo, fn ($q) => $q->where($col, '<=', $this->dateTo));
+        // 🧩 품목(부품 · 기타)은 대수 · 매입 · 매출 · 현금 회수 · 진행 분포에서 빼고, **미수금에는 넣는다**(품목은 미수를 보려고 만든 것 — jin 2026-12-02).
+        $moneyBase = clone $base;
+        $base->cars();
 
         $vehiclesInRange = (clone $base)->count();
         $purchaseTotal = (int) (clone $base)->sum('purchase_price');
@@ -281,7 +284,7 @@ new #[Layout('components.layouts.app')] class extends Component
             });
         // 결제대기(grace) 제외 — 판매일+10일 미경과 선적전 미수는 아직 채권 아님 (jin 2026-07-06).
         //   발생 매출(saleKrw)·현금 회수는 grace 포함 유지(grace 도 실제 판매). 미수금 KPI 만 제외.
-        $unpaidKrw = (int) (clone $base)->where('sale_price', '>', 0)->excludeReceivableGrace()->sum('sale_unpaid_amount_krw_cache');
+        $unpaidKrw = (int) (clone $moneyBase)->where('sale_price', '>', 0)->excludeReceivableGrace()->sum('sale_unpaid_amount_krw_cache');
 
         // 큐 16 — by_channel 집계 제거 (채널 단일).
         $byProgress = (clone $base)

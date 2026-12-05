@@ -424,7 +424,7 @@ new #[Layout('components.layouts.app')] class extends Component {
         // 단일 출처 — Buyer::computeReceivableGauge (매입 게이트와 동일 로직·임계, 숫자 일치 보장).
         //   ⚠️ 무담보 한도를 안 넘기면 화면 숫자와 게이트 판정이 갈린다(게이트는 receivableGauge() 경유).
         return Buyer::computeReceivableGauge(
-            $buyer->vehicles()->with('purchaseBalancePayments')->get(),
+            $buyer->vehicles()->cars()->with('purchaseBalancePayments')->get(),
             null,
             $buyer->effectiveUnsecuredLimit(),
         );

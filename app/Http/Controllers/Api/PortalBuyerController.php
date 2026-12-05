@@ -98,7 +98,7 @@ class PortalBuyerController extends Controller
             | ⚠️ **`select()` 뒤에 와야 한다** — `select()` 는 select 목록을 통째로 갈아치우므로
             |    앞에 두면 withCount 서브쿼리가 지워져 **조용히 항상 0** 이 된다(차량 쪽 실측).
             */
-            ->withCount('vehicles')
+            ->withCount(['vehicles' => fn ($q) => $q->cars()])   // 🧩 품목 제외 — PortalVehicleController 가 내보내는 집합과 같아야 한다
             ->orderBy('id')
             ->get();
 

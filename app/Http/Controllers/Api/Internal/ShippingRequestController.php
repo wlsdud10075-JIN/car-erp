@@ -72,7 +72,7 @@ class ShippingRequestController extends Controller
         $inOpenBundle = ShippingRequest::whereIn('status', ShippingRequest::OPEN_STATUSES)
             ->pluck('vehicle_id')->unique()->all();
 
-        $data = Vehicle::query()->whereNull('deleted_at')
+        $data = Vehicle::query()->cars()->whereNull('deleted_at')   // 품목은 선적요청 후보가 아니다
             ->where('salesman_id', $sid)
             ->where('sales_channel', 'export')
             ->where('sale_price', '>', 0)

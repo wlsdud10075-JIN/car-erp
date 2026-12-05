@@ -69,6 +69,7 @@ class VehicleExportController extends Controller
             ))
             : [];
         $search = $mirror ? trim((string) $request->query('q', '')) : '';
+        $kind = $mirror && in_array($request->query('kind'), ['car', 'item'], true) ? (string) $request->query('kind') : '';   // 🧩 구분 필터(차량 / 품목)
         $salesmanId = $mirror ? (string) $request->query('salesmanId', '') : '';
         // 누적검색·선적요청 딥링크(?ids=) — 화면 목록과 같은 차만 (jin 2026-10-21).
         $ids = $mirror ? array_values(array_filter(array_map('intval', explode(',', (string) $request->query('ids', ''))))) : [];
@@ -104,17 +105,15 @@ class VehicleExportController extends Controller
             @ini_set('memory_limit', '1024M');
         }
 
-        $vehicles = Vehicle::query()
-            // 컨사이니 3칸(통관·선적·판매) = effective_consignee 폴백용 eager load.
+        // 🧩 조건에 걸린 줄 — 아래에서 홀딩(묶음)으로 따라오는 줄을 더한다(화면 목록과 같은 집합이어야 한다).
+        $filtered = fn () => Vehicle::query()
+            ->when($kind === 'item', fn ($q) => $q->items())
+            ->when($kind === 'car', fn ($q) => $q->cars())
+            ->when($restrictOwn, fn ($q) => $q->where('salesman_id', $user->ownSalesmanScopeId()))
+            ->when($restrictMgr, fn ($q) => $q->whereIn('salesman_id', $subIds))
             //   ⚠️ `finalPayments`·`receivableHistories` 는 **회계실사 2시트가 쓴다**(2026-09-09 신설).
             //      빠지면 차량마다 따로 읽어 4,700대 = 9,400 쿼리가 되고 그 결과가 전부 메모리에 쌓인다.
             //      새 시트를 붙일 때 이 목록도 같이 볼 것 — 안 그러면 조용히 N+1 이 된다.
-            ->with([
-                'salesman', 'buyer', 'consignee', 'blConsignee', 'exportConsignee', 'settlements',
-                'finalPayments', 'receivableHistories',
-            ])
-            ->when($restrictOwn, fn ($q) => $q->where('salesman_id', $user->ownSalesmanScopeId()))
-            ->when($restrictMgr, fn ($q) => $q->whereIn('salesman_id', $subIds))
             ->when($salesmanId !== '', fn ($q) => $q->where('salesman_id', $salesmanId))
             ->when($ids !== [], fn ($q) => $q->whereIn('id', $ids))
             ->when($progress !== '', fn ($q) => $q->progressStage($progress))   // 화면과 같은 스코프 — 매입중·말소완료는 넓다
@@ -141,6 +140,7 @@ class VehicleExportController extends Controller
             // 검색 정합 — vehicles/index 목록 검색과 동일 필드셋 유지(화면↔export 일치).
             ->when($search !== '', fn ($q) => $q->where(fn ($w) => $w
                 ->where('vehicle_number', 'like', "%{$search}%")
+                ->orWhere('item_name', 'like', "%{$search}%")   // 🧩 품목명 — 화면 검색(scopeSearchAny)과 같게
                 ->orWhere('brand', 'like', "%{$search}%")
                 ->orWhere('model_type', 'like', "%{$search}%")
                 ->orWhere('nice_reg_owner_name', 'like', "%{$search}%")
@@ -150,7 +150,25 @@ class VehicleExportController extends Controller
                 ->orWhere('container_number', 'like', "%{$search}%")
                 ->orWhere('purchase_from', 'like', "%{$search}%")
                 ->orWhere('ems_tracking_no_cache', 'like', '%'.VehicleShipment::normalizeTrackingNo($search).'%')
-                ->orWhere('dhl_tracking_no_cache', 'like', '%'.VehicleShipment::normalizeTrackingNo($search).'%')))
+                ->orWhere('dhl_tracking_no_cache', 'like', '%'.VehicleShipment::normalizeTrackingNo($search).'%')));
+
+        // 🧩 홀딩 따라오기 (jin 2026-12-05 «엑셀에도») — 걸린 차에 묶인 품목 · 걸린 품목이 묶인 차를 같이 내보낸다. 묶음이 없으면 종전 조회 그대로.
+        $base = Vehicle::query()->whereNotNull('hold_vehicle_id')->exists()
+            ? Vehicle::query()
+                ->when($restrictOwn, fn ($q) => $q->where('salesman_id', $user->ownSalesmanScopeId()))
+                ->when($restrictMgr, fn ($q) => $q->whereIn('salesman_id', $subIds))
+                ->where(fn ($w) => $w
+                    ->whereIn('id', $filtered()->select('id'))
+                    ->orWhereIn('hold_vehicle_id', $filtered()->select('id'))
+                    ->orWhereIn('id', $filtered()->whereNotNull('hold_vehicle_id')->select('hold_vehicle_id')))
+            : $filtered();
+        $vehicles = $base
+            // 컨사이니 3칸(통관·선적·판매) = effective_consignee 폴백용 eager load.
+            //   ⚠️ `finalPayments`·`receivableHistories` 는 **회계실사 2시트가 쓴다**(2026-09-09 신설) — 빠지면 차량마다 따로 읽는다.
+            ->with([
+                'salesman', 'buyer', 'consignee', 'blConsignee', 'exportConsignee', 'settlements',
+                'finalPayments', 'receivableHistories',
+            ])
             ->orderBy('id')
             ->get();
 

@@ -182,6 +182,7 @@ return [
             'already_exists' => '이미 정산 있음',
             'freight_unconfirmed' => '운임 미확정',
             'domestic_zero' => '내수 차액 0',
+            'item' => '품목(정산 없음)',
         ],
     ],
     'filter_all_salesman' => '전체 담당자',

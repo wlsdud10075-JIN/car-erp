@@ -256,6 +256,12 @@ new #[Layout('components.layouts.app')] class extends Component
         $cutoffOf = $this->entryCutoffResolver(collect($rows)->map->vehicle);
         foreach ($rows as $r) {
             $v = $r->vehicle;
+            // 🧩 홀딩 — 묶인 품목의 미수가 남은 차는 B/L 번호도 못 넣는다(Vehicle::blHoldBlocker — 판매가 유무 · 락 토글과 무관).
+            if ($v && $stage === 'bl' && $v->blHoldBlocker() !== null) {
+                $blockers[] = $v->vehicle_number;
+
+                continue;
+            }
             if (! $v || (int) $v->sale_price <= 0) {
                 continue;   // 판매 없음 — 게이트 대상 아님
             }

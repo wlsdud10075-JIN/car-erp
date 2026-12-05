@@ -24,7 +24,7 @@ class SyncDeclarationAmount extends Command
     public function handle(): int
     {
         $apply = (bool) $this->option('apply');
-        $sold = Vehicle::where('sale_price', '>', 0)->get();
+        $sold = Vehicle::query()->cars()->where('sale_price', '>', 0)->get();   // 품목은 면장금액이 없다
 
         $fix = [];       // [v, current, target, kind]  kind = unlocked | locked-safe
         $suspect = [];   // [number, current, target]   완료-제3값 → 스킵

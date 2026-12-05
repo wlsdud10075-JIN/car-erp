@@ -182,7 +182,7 @@ class AlimtalkMonthlyClosing extends Command
         $end = $anchor->copy()->endOfMonth();
 
         // 매출은 판매일 기준 달력월 — 정산 귀속월(완납월)과 축이 다르지만, 대표가 보는 "그 달 매출"의 정의다.
-        $saleRows = Vehicle::query()
+        $saleRows = Vehicle::query()->cars()   // 품목은 매출 · 판매 대수에 넣지 않는다
             ->where('sale_price', '>', 0)
             ->whereBetween('sale_date', [$start->toDateString(), $end->toDateString()])
             ->get(['sale_price', 'currency', 'exchange_rate']);

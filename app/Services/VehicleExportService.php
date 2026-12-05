@@ -41,7 +41,8 @@ class VehicleExportService
     private function whitelist(): array
     {
         return [
-            'vehicle_number' => ['차량번호', 'str', fn (Vehicle $v) => $v->vehicle_number, '기본'],
+            // 🧩 품목(부품 · 기타)은 「품목명 (번호)」 — 차량번호 칸 하나로 차와 품목을 같이 읽는다
+            'vehicle_number' => ['차량번호', 'str', fn (Vehicle $v) => $v->isItem() ? trim((string) $v->item_name).' ('.$v->vehicle_number.')' : $v->vehicle_number, '기본'],
             // 차대번호(VIN) — 물리 차량 영구 고유키(번호판은 재발급으로 바뀐다). 정산 엑셀 대조의 매칭 키라
             //   식별 열로 고정된다(IDENTITY_COLUMNS). PII 아님(평문 컬럼, 마스킹 대상 아님).
             'chassis_number' => ['차대번호', 'str', fn (Vehicle $v) => $v->nice_reg_vin, '기본'],

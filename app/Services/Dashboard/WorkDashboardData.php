@@ -66,7 +66,7 @@ class WorkDashboardData
             'risk_count' => (clone $unpaid)->whereIn('receivable_risk', ['danger', 'critical'])->count(),
             'purchase_krw' => $this->sumPurchaseUnpaid($purchase),
             'purchase_count' => (clone $purchase)->count(),
-            'active_count' => $this->base($sids)->where(fn ($q) => $q->where('progress_status_cache', '!=', '거래완료')->orWhereNull('progress_status_cache'))->count(),
+            'active_count' => $this->base($sids)->cars()->where(fn ($q) => $q->where('progress_status_cache', '!=', '거래완료')->orWhereNull('progress_status_cache'))->count(),
         ];
     }
 
@@ -87,7 +87,7 @@ class WorkDashboardData
                 ->get();
             $cards[] = [
                 'salesman' => $sm,
-                'active_count' => $this->base($sids)->where(fn ($q) => $q->where('progress_status_cache', '!=', '거래완료')->orWhereNull('progress_status_cache'))->count(),
+                'active_count' => $this->base($sids)->cars()->where(fn ($q) => $q->where('progress_status_cache', '!=', '거래완료')->orWhereNull('progress_status_cache'))->count(),
                 'unpaid_krw' => (int) (clone $unpaidQ)->sum('sale_unpaid_amount_krw_cache'),
                 'unpaid_count' => (clone $unpaidQ)->count(),
                 'risk_count' => (clone $unpaidQ)->whereIn('receivable_risk', ['danger', 'critical'])->count(),
@@ -203,7 +203,7 @@ class WorkDashboardData
     /** 진행중 차량 — 서류 기준. 선적일 가까운 순(없는 차는 뒤로). */
     public function documentTable(?array $sids, int $limit = 10): Collection
     {
-        return $this->base($sids)
+        return $this->base($sids)->cars()
             ->where('cancel_status', Vehicle::CANCEL_NONE)
             ->where('sale_price', '>', 0)
             ->where(fn ($q) => $q->where('progress_status_cache', '!=', '거래완료')->orWhereNull('progress_status_cache'))
@@ -413,7 +413,7 @@ class WorkDashboardData
      */
     public function progressCounts(?array $sids): array
     {
-        return $this->base($sids)
+        return $this->base($sids)->cars()   // 품목 제외 — 품목도 「판매중/거래완료」 값을 갖는다
             ->where('cancel_status', Vehicle::CANCEL_NONE)   // 매입취소 제외 — 파이프라인 오염 방지 (jin 2026-07-18)
             ->selectRaw('progress_status_cache, COUNT(*) as cnt')
             ->groupBy('progress_status_cache')

@@ -156,7 +156,7 @@ class AnalysisQueries
 
         $sids = $u->aiScopeSalesmanIds();
         $like = fn (?string $s) => ($s = trim((string) $s)) === '' ? null : '%'.str_replace(['%', '_'], ['\%', '\_'], $s).'%';
-        $base = Vehicle::query()
+        $base = Vehicle::query()->cars()   // 차량 분석표 — 품목(부품 · 기타)은 넣지 않는다
             ->when($sids !== null, fn ($q) => $q->whereIn('salesman_id', $sids))
             ->where($basis, '>=', $from)->where($basis, '<=', $to.' 23:59:59')
             // 매입일로 자르면 「산 차」가 대상이다 — 아직 안 판 차도 넣는다(unsold_count). 그 밖의 날짜는 판매가가 있는 차만.

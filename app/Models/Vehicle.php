@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
@@ -100,6 +101,19 @@ class Vehicle extends Model
      */
     private const NOT_FOR_DOMESTIC = self::NOT_FOR_CANCELLED;
 
+    /**
+     * 🧩 품목(부품 · 기타 — `kind='item'`)이 들어가지 않는 큐 (jin 2026-12-02 기획).
+     *
+     * 품목은 서류 · 선적 · 말소 흐름이 없고 정산도 만들지 않는다 → 단계 큐 전부 + 정산 생성 · 운임 확정 대기 · 판매/매입 대수 필터에서 뺀다.
+     * 🔑 **돈 큐는 넣지 않는다**(`sale_unpaid` · `purchase_unpaid` · `purchase_balance_due` · `receivable_*` · `exchange_rate_missing`) —
+     *    품목은 미수를 보려고 만든 것이다. 「다 받음」(거래완료)이어도 매입 대금이 남았으면 `purchase_unpaid` 에 남는다(아래 scopeAction).
+     */
+    private const NOT_FOR_ITEMS = [
+        ...self::NOT_FOR_CANCELLED,
+        'settlement_create_needed', 'settlement_blocked_by_unpaid', 'freight_confirm_pending',
+        'has_sale', 'has_purchase',
+    ];
+
     /** 매입취소(진행/완료/마감 어느 단계든) 여부. progress·정산·판매KPI 분기 단일 출처. */
     public function isPurchaseCancelled(): bool
     {
@@ -173,8 +187,56 @@ class Vehicle extends Model
         return $out;
     }
 
+    /**
+     * 🧩 구분(`vehicles.kind`) — 차량 / 품목 (jin 2026-12-02 기획 · 12-05 착수).
+     *
+     * 품목 = 차가 아닌 것(부품 · 기타)을 같은 표에 두고 **미수금만** 본다. 대수 · 매출 · 마진 · 재고 · 서류 · board · 바이어 사이트에는
+     * 안 나오고, 판매 미수 · 매입 미지급 · 자금보고에는 나온다.
+     *
+     * 🚫 전역 스코프로 가르지 않는다 — 입금 줄의 `$p->vehicle?->refreshCaches()` 가 품목이면 조용히 null 이 되어 미수 캐시가 안 갱신된다.
+     *    대수 · 매출을 세는 조회마다 `->cars()` 를 명시한다.
+     * 🚫 `kind` 는 `$fillable` 에 없다 — 만들 때 직접 대입하고, 만든 뒤에는 못 바꾼다(`booted` 의 updating 훅).
+     * ⚠️ 새 인스턴스에는 DB 기본값이 안 보인다(SKILLS §8 #80) — 판정은 `isItem()` 으로만.
+     */
+    public const KIND_CAR = 'car';
+
+    public const KIND_ITEM = 'item';
+
+    public function isItem(): bool
+    {
+        return ($this->kind ?? self::KIND_CAR) === self::KIND_ITEM;
+    }
+
+    /** 다음 품목 번호 — 이번 달의 가장 큰 순번 + 1. 같은 순간에 둘이 만들면 락을 기다린다. */
+    public static function nextItemNumber(): string
+    {
+        $prefix = 'P-'.now()->format('ym').'-';
+
+        return Cache::lock('vehicle-item-number', 5)->block(5, function () use ($prefix) {
+            $max = 0;
+            foreach (self::withTrashed()->where('vehicle_number', 'like', $prefix.'%')->pluck('vehicle_number') as $no) {
+                $max = max($max, (int) substr((string) $no, strlen($prefix)));
+            }
+
+            return $prefix.str_pad((string) ($max + 1), 3, '0', STR_PAD_LEFT);
+        });
+    }
+
+    /** 차량만 — 대수 · 매출 · 마진 · 재고 · 진행 단계 · 서류 · 연동처럼 「차」를 세는 조회에 붙인다. */
+    public function scopeCars(Builder $q): Builder
+    {
+        return $q->where($q->qualifyColumn('kind'), self::KIND_CAR);
+    }
+
+    /** 품목만. */
+    public function scopeItems(Builder $q): Builder
+    {
+        return $q->where($q->qualifyColumn('kind'), self::KIND_ITEM);
+    }
+
     protected $fillable = [
         'vehicle_number', 'sales_channel', 'progress_status_cache',
+        'item_name', 'hold_vehicle_id',   // 품목 등록(2026-12-05) — `kind` 는 일부러 뺐다(아래 KIND_* 주석)
         'progress_status_rule_version', 'is_override_active',
         'receivable_risk', 'sale_unpaid_amount_krw_cache', 'receivable_manager_id',
         'cancel_status', 'cancelled_at', 'cancel_shortfall_krw', 'cancel_loss_settled_at',
@@ -501,6 +563,13 @@ class Vehicle extends Model
             return;
         }
 
+        if ($blocker === self::BL_BLOCK_HOLD_UNPAID) {
+            $names = $this->holdUnpaidItems()->map(fn (Vehicle $i) => $i->item_name ?: $i->vehicle_number)->implode(', ');
+            throw ValidationException::withMessages([
+                'bl_document' => "B/L 발행 차단 — 이 차에 묶인(홀딩) 품목의 미수가 남아 있습니다: {$names}. 품목 대금을 다 받거나 묶음을 푼 뒤 발행할 수 있습니다. 또는 관리/관리자 미입금 우회 승인('B/L 발행' 단계) 필요.",
+            ]);
+        }
+
         if ($blocker === self::BL_BLOCK_NO_SALE_PRICE) {
             // 판매가 미입력 (sale_total_amount ≤ 0) — 미수율 평가 불가
             throw ValidationException::withMessages([
@@ -518,6 +587,8 @@ class Vehicle extends Model
 
     public const BL_BLOCK_UNPAID = 'bl_unpaid';
 
+    public const BL_BLOCK_HOLD_UNPAID = 'bl_hold_unpaid';
+
     public const BL_BLOCK_NO_LOADING_LOCATION = 'bl_no_loading_location';
 
     /**
@@ -526,6 +597,10 @@ class Vehicle extends Model
      */
     public function blRatioBlocker(): ?string
     {
+        // 🧩 홀딩 — 묶인 품목의 미수가 남아 있으면 B/L 을 붙일 수 없다. 락 관제 토글보다 먼저 본다(아래 blHoldBlocker 주석).
+        if ($hold = $this->blHoldBlocker()) {
+            return $hold;
+        }
         if (! Setting::lockEnabled('bl_issue')) {
             return null;   // 🔒 락 관제 — B/L 발행 락 OFF (super 토글)
         }
@@ -540,6 +615,45 @@ class Vehicle extends Model
 
         // 미입금 우회 승인 ('bl' 단계). ⚠ 'shipping'(선적 진입) 우회로는 안 뚫린다(2026-06-23 jin).
         return $this->hasUnpaidOverride('bl') ? null : self::BL_BLOCK_UNPAID;
+    }
+
+    /** 🧩 이 차에 묶인(홀딩) 품목들 — 품목의 `hold_vehicle_id` 가 이 차를 가리킨다(차 1대 : 품목 여러 개). */
+    public function heldItems(): HasMany
+    {
+        return $this->hasMany(self::class, 'hold_vehicle_id');
+    }
+
+    /** 🧩 이 품목이 묶인 차량. */
+    public function holdVehicle(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'hold_vehicle_id');
+    }
+
+    /** 묶인 품목 가운데 판매 미수가 남은 것(미수는 accessor 로 — SQL 로 다시 세지 않는다). */
+    public function holdUnpaidItems(): Collection
+    {
+        if (! $this->exists || $this->isItem()) {
+            return collect();
+        }
+
+        return $this->heldItems()->get()->filter(fn (Vehicle $i) => $i->sale_unpaid_amount > 0)->values()->toBase();
+    }
+
+    /**
+     * 🧩 홀딩 B/L 차단 (jin 2026-12-03 «부품 미수 받기 전까지는 B/L 을 풀면 안 된다»).
+     *
+     * 차에 묶인 품목의 미수가 하나라도 남아 있으면 그 차의 B/L 을 붙일 수 없다. 여는 길 = 품목 완납 · 묶음 풀기 · `bl` 우회 승인.
+     * ⚠️ **B/L 발행 락 토글(`bl_issue`)과 무관하게 건다** — 홀딩은 실무자가 그 차에 직접 건 묶음이라, 회사가 미수율 락을 꺼 놨어도 지킨다.
+     * 막는 것은 B/L 파일 붙이기(와 선적요청 묶음의 B/L 번호 기입)뿐 — 반입지 · 선적일 · 수출신고서는 안 막는다.
+     * 품목은 바이어 미수율 락 · 수출 진입 게이트에는 관여하지 않는다(이 한 곳만 예외).
+     */
+    public function blHoldBlocker(): ?string
+    {
+        if ($this->holdUnpaidItems()->isEmpty()) {
+            return null;
+        }
+
+        return $this->hasUnpaidOverride('bl') ? null : self::BL_BLOCK_HOLD_UNPAID;
     }
 
     /**
@@ -1015,6 +1129,21 @@ class Vehicle extends Model
     // ── Boot: 진행상태/채권 캐시 자동 갱신 ─────────────────────────
     protected static function booted(): void
     {
+        // 🧩 품목 번호 자동 — `P-연월-순번`(예 P-2612-001). 화면이 아니라 여기서 붙인다(어느 경로로 만들어도 같게).
+        //    DB 유일 제약이 없어 캐시 락으로 줄을 세우고, 지운 품목의 번호도 다시 쓰지 않는다(withTrashed).
+        static::creating(function (Vehicle $vehicle) {
+            if ($vehicle->isItem() && blank($vehicle->vehicle_number)) {
+                $vehicle->vehicle_number = self::nextItemNumber();
+            }
+        });
+
+        // 🧩 구분(차량 ↔ 품목)은 만든 뒤 바꿀 수 없다 — 바뀌면 그 줄이 대수 · 매출 · 재고 집계에 들어갔다 나갔다 한다.
+        static::updating(function (Vehicle $vehicle) {
+            if ($vehicle->isDirty('kind')) {
+                throw new \LogicException('vehicles.kind 는 만든 뒤 바꿀 수 없다.');
+            }
+        });
+
         // 🧹 일이 끝난 알림 정리 (jin 2026-11-20) — 반입지·선적일·B/L 파일·통관 체크가 들어가면 그 차의 선적요청·B/L 요청·
         //    통관서류·새 차 도착 알림이 사라진다. 판정 = TaskAlarm::resolveSettled(열린 알림이 없으면 쿼리 1개).
         static::saved(function (Vehicle $vehicle) {
@@ -1068,7 +1197,7 @@ class Vehicle extends Model
             //   🔀 2026-10-20 (jin «추천대로») — 선적일이 없어도 채운다: 선적일 → B/L 발행일 → 거래완료가 된 날(오늘).
             //      FOB포워더(바이어가 직접 B/L·선적)·선적일 없이 B/L 만 올라간 차가 출고일 없이 재고 어디에도 안 보였다.
             //      🚫 매입취소 차는 비워 둔다 — 실제로 나간 적이 없다. 판정·값 = autoWarehouseOutDate() 단일 출처(raw 갱신 경로도 같이 쓴다).
-            if ($vehicle->progress_status === '거래완료' && blank($vehicle->warehouse_out_date)) {
+            if (! $vehicle->isItem() && $vehicle->progress_status === '거래완료' && blank($vehicle->warehouse_out_date)) {
                 $vehicle->warehouse_out_date = $vehicle->autoWarehouseOutDate();
             }
 
@@ -1085,7 +1214,7 @@ class Vehicle extends Model
             //   추종 규칙(2026-07-08 jin 버그신고 "총판매가 바꿔도 면장 안 변함"):
             //     ① 면장 비었으면 채움  ② 면장이 (구)총판매가와 일치 = 자동복사분이면 신 총판매가로 갱신(추종)
             //     ③ 이번 저장에 면장 직접 편집(수동) or 총판매가와 다른 값(CIF/FOB 수기)이면 보존.
-            if ((float) ($vehicle->sale_price ?? 0) > 0) {
+            if (! $vehicle->isItem() && (float) ($vehicle->sale_price ?? 0) > 0) {
                 // ⚠️ 총판매가가 아니라 **면장 기준액**(기타 판매비용 제외)을 따라간다 — jin 2026-08-27.
                 //    B/L 재발급비 같은 후발 비용은 「받을 돈」에만 더하고 신고 금액은 건드리지 않는다.
                 $newTotal = (float) $vehicle->declaration_base_amount;
@@ -1747,6 +1876,10 @@ class Vehicle extends Model
         if ($this->isPurchaseCancelled()) {
             $blockers[] = 'purchase_cancelled';
         }
+        // 🧩 품목(부품 · 기타)은 정산을 만들지 않는다 — 회사이익이 없고 미수만 본다(jin 2026-12-02). 예외로도 못 넘긴다(OVERRIDABLE 밖).
+        if ($this->isItem()) {
+            $blockers[] = 'item';
+        }
         if ((float) ($this->sale_price ?? 0) <= 0) {
             $blockers[] = 'no_sale';
         }
@@ -1936,7 +2069,8 @@ class Vehicle extends Model
 
     public function scopeStageGap(Builder $q, string $stage): Builder
     {
-        $q->where('sale_price', '>', 0)
+        $q->cars()   // 🧩 품목은 선적 · 통관 · B/L 단계가 없다
+            ->where('sale_price', '>', 0)
             ->where(fn ($q2) => $q2->where('progress_status_cache', '!=', '거래완료')->orWhereNull('progress_status_cache'))
             ->where('cancel_status', self::CANCEL_NONE)
             ->notDomesticSale();
@@ -2083,7 +2217,8 @@ class Vehicle extends Model
     public function scopeAwaitingFreightConfirm($query)
     {
         // 🚫 매입취소는 정산을 안 만드니 운임 확정을 기다릴 일도 없다(jin 2026-10-19 — 위약금 차가 영원히 남았다).
-        return $query->where('cancel_status', self::CANCEL_NONE)
+        return $query->cars()   // 🧩 품목은 정산을 안 만든다 — 운임 확정을 기다릴 일이 없다
+            ->where('cancel_status', self::CANCEL_NONE)
             ->where('sale_price', '>', 0)
             ->whereNotNull('sale_unpaid_amount_krw_cache')
             ->where('sale_unpaid_amount_krw_cache', '<=', 0)
@@ -2166,8 +2301,8 @@ class Vehicle extends Model
     /** raw 갱신용 — 거래완료 + 출고일 없음일 때만 컬럼을 싣는다(사람이 넣은 출고일은 안 건드린다). */
     public function autoWarehouseOutValues(): array
     {
-        if ($this->progress_status !== '거래완료' || filled($this->warehouse_out_date)) {
-            return [];
+        if ($this->isItem() || $this->progress_status !== '거래완료' || filled($this->warehouse_out_date)) {
+            return [];   // 품목은 출고일이 없다(선적 흐름을 안 탄다)
         }
         $date = $this->autoWarehouseOutDate();
 
@@ -2482,6 +2617,12 @@ class Vehicle extends Model
     //     5. bl_loading_location                                  → 선적중   (반입지 입력)
     public function getProgressStatusAttribute(): string
     {
+        // 🧩 품목 — 상태는 둘뿐이다: 판매 대금을 다 받았으면 「거래완료」(화면 이름 「다 받음」), 아니면 「판매중」(「받는 중」).
+        //    매입 완납은 조건이 아니다(바이어가 준 돈만 본다) · 서류 · 선적 칸은 보지 않는다.
+        if ($this->isItem()) {
+            return ((float) ($this->sale_price ?? 0) > 0 && $this->sale_unpaid_amount <= 0) ? '거래완료' : '판매중';
+        }
+
         $ruleVersion = (int) ($this->progress_status_rule_version ?? 4);
         $v5 = $ruleVersion >= 5;
         $v4 = $ruleVersion >= 4;
@@ -3352,6 +3493,7 @@ class Vehicle extends Model
         return $query->where(function (Builder $q) use ($search, $vin, $hasSearch, $hasVin) {
             if ($hasSearch) {
                 $q->where('vehicle_number', 'like', SearchTerm::like($search))
+                    ->orWhere('item_name', 'like', SearchTerm::like($search))         // 🧩 품목명(부품 · 기타)
                     ->orWhere('brand', 'like', SearchTerm::like($search))
                     ->orWhere('model_type', 'like', SearchTerm::like($search))
                     ->orWhere('nice_reg_owner_name', 'like', SearchTerm::like($search))
@@ -3425,7 +3567,8 @@ class Vehicle extends Model
     {
         $endOfToday = now()->toDateString().' 23:59:59';   // scopeSailing('in_transit') 와 같은 경계
 
-        return $query->where('progress_status_cache', '거래완료')
+        return $query->cars()   // 🧩 품목은 재고가 아니다(「다 받음」이 거래완료로 저장된다)
+            ->where('progress_status_cache', '거래완료')
             ->where('cancel_status', self::CANCEL_NONE)
             ->where(fn ($q) => $q->whereNull('shipping_date')->orWhereNull('eta_date')->orWhere('eta_date', '<=', $endOfToday)
                 ->orWhere('shipping_date', '>', $endOfToday));   // 미래 선적일 = 운항중 아님(2026-11-15)
@@ -3575,7 +3718,9 @@ class Vehicle extends Model
 
     public function scopeAwaitingPurchasePayment($query)
     {
-        return $query->where('purchase_price', '>', 0)
+        // 🧩 품목은 재고 화면(「지급대기」 탭 포함)에 안 나온다 — 품목의 매입 미지급은 돈 큐(`action('purchase_unpaid')`) · 재무 처리 · 자금보고에서 본다.
+        return $query->cars()
+            ->where('purchase_price', '>', 0)
             ->whereNull('warehouse_out_date')
             ->where(function ($q) {
                 $q->where('progress_status_cache', '!=', '거래완료')
@@ -3587,7 +3732,9 @@ class Vehicle extends Model
 
     public function scopeInStock($query)
     {
-        return $query->where('purchase_price', '>', 0)
+        // 🧩 품목은 재고가 아니다 — generalStock · preShippingStock · 일반재고 상한 · board 재고 탭이 전부 이 스코프를 품고 있어 같이 빠진다.
+        return $query->cars()
+            ->where('purchase_price', '>', 0)
             // 🚫 매입취소 차는 우리 재고가 아니다 (jin 2026-09-09). generalStock·preShippingStock ·
             //    board 포털 미러가 전부 이 스코프를 품고 있어 한 줄로 따라온다(§8 #44).
             //    ⚠️ 청산가치의 「재고」는 **다른 함수**다(CapitalStatusService::inventoryKrw — 선적일 기준).
@@ -3857,10 +4004,15 @@ class Vehicle extends Model
             //    (2026-10-16 cascade) 딜러 대금 미지급·위약금은 그대로 재무가 봐야 할 돈이다(jin 2026-09-09).
             //    단계 큐는 어차피 NOT_FOR_CANCELLED 로 빠지므로 이 예외는 돈 큐에만 실효가 있다.
             $moneyQueue = in_array($action, ['purchase_unpaid', 'sale_unpaid', 'purchase_balance_due', 'exchange_rate_missing'], true);
+            // 🧩 품목도 돈 큐에서는 진행상태와 무관하게 남긴다 — 품목의 「거래완료」는 판매 대금을 다 받았다는 뜻일 뿐이라
+            //    구입처에 줄 돈이 남았으면 매입 미지급에 계속 보여야 한다(차량은 거래완료면 돈 큐에서 빠진다).
             $q->where(fn ($q2) => $q2
                 ->where('progress_status_cache', '!=', '거래완료')
                 ->orWhereNull('progress_status_cache')
-                ->when($moneyQueue, fn ($m) => $m->orWhere('cancel_status', '!=', self::CANCEL_NONE)));
+                ->when($moneyQueue, fn ($m) => $m->orWhere('cancel_status', '!=', self::CANCEL_NONE)->orWhere('kind', self::KIND_ITEM)));
+        }
+        if (in_array($action, self::NOT_FOR_ITEMS, true)) {
+            $q->cars();   // 🧩 품목 제외 — 위 NOT_FOR_ITEMS 주석
         }
         if (in_array($action, self::NOT_FOR_CANCELLED, true)) {
             // 🚫 매입취소 차량은 이 단계 큐에 안 들어간다 (jin 2026-09-09 — 아래 상수 주석 참조).

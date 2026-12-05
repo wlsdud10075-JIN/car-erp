@@ -53,7 +53,7 @@ class SettlementGateOverrideService
     {
         $term = SearchTerm::of($search);
 
-        return Vehicle::query()
+        return Vehicle::query()->cars()   // 품목은 정산을 만들지 않는다 — 예외 대상에도 안 나온다
             ->with(['salesman', 'finalPayments', 'receivableHistories', 'buyer'])
             // 🔎 검색은 **SQL 에서** 먼저 좁힌다 — 아래 accessor 필터는 행마다 미수를 계산하므로
             //    여기서 줄이는 만큼 그대로 비용이 준다(싼카 458대 → 한 대).

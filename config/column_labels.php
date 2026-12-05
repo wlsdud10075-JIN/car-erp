@@ -187,6 +187,9 @@ return [
         'deal_type' => '거래 유형 (DP/FD)',   // 2026-11-01 B2B 파트너스 — 거래별 뱃지
         'cancel_status' => '매입취소 상태',
         'stock_location' => '보관위치',
+        'kind' => '구분(차량 · 품목)',
+        'item_name' => '품목명',
+        'hold_vehicle_id' => '홀딩 묶인 차량',
         'stock_location_note' => '보관위치 비고',   // 2026-11-12 탁송 배차 — board 전용 엔드포인트가 덮어쓰는 칸
         'memo' => '메모',
         'deregistration_date' => '말소일',

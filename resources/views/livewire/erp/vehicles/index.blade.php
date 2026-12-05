@@ -70,6 +70,10 @@ new #[Layout('components.layouts.app')] class extends Component {
     #[Url(as: 'brq')] public array $boardFilters = [];
     // 매입취소 필터 (jin 2026-07-18) — '' 전체 / active 매입취소(미수) / done 취소완료 / closed 미수마감 / normal 정상만
     #[Url] public string $cancelFilter = '';
+    /** 🧩 구분 필터 — '' 전체 / car 차량 / item 품목(부품 · 기타, 2026-12-05). */
+    #[Url(as: 'kind')] public string $kindFilter = '';
+    /** 🧩 목록에서 홀딩하려고 체크한 품목들 — 차량은 기존 체크박스(shipDocIds)에서 1대를 고른다. */
+    public array $holdItemIds = [];
 
     /** 🏷️ 거래 유형 필터 DP/FD/none (B2B 파트너스, jin 2026-11-01) — 내보내기(`deal`)와 같은 축. */
     #[Url(as: 'deal')] public string $dealFilter = '';
@@ -2145,7 +2149,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     public function resetFilters(): void
     {
         $this->reset([
-            'search', 'dateType', 'progressFilter', 'excludeStatuses', 'cancelFilter', 'action',
+            'search', 'dateType', 'progressFilter', 'excludeStatuses', 'cancelFilter', 'kindFilter', 'action',
             'salesmanId', 'ids', 'buyerId', 'shipDocIds', 'accumSearchTerm', 'accumSearchOpen', 'dealFilter',
             'sortColumn', 'sortDirection', 'sortExtra', 'freightExact', 'vinSearch', 'sailingFilter',
             'shipmentFilter', 'shipmentMonth', 'taskFilter',
@@ -2918,7 +2922,9 @@ new #[Layout('components.layouts.app')] class extends Component {
                 'buyer', 'consignee', 'blConsignee', 'exportConsignee', 'salesman',
                 'finalPayments', 'purchaseBalancePayments', 'receivableHistories',
                 'boardRequests' => fn ($q2) => $q2->open(),
+                'holdVehicle:id,vehicle_number',   // 🧩 품목이 묶인 차(「○○ 에 묶임」)
             ])
+            ->withCount('heldItems')   // 🧩 차에 묶인 품목 수(「묶음 N」 뱃지)
             // 「정산」 컬럼용 — 정산 상태를 서브쿼리 1회로 실어 온다(행마다 관계를 읽으면 20행=20쿼리).
             //   판정은 Vehicle::settlementStage() 단일 출처. 차량당 정산은 1건이 원칙이라 최신 1건을 본다.
             ->addSelect(['settlement_status_peek' => \App\Models\Settlement::query()
@@ -2945,7 +2951,26 @@ new #[Layout('components.layouts.app')] class extends Component {
         //    방향을 주 정렬과 맞춰야 「최신순인데 동점 구간만 거꾸로」가 안 생긴다.
         $q = $q->orderBy('vehicles.id', $this->sortDirection === 'asc' ? 'asc' : 'desc');
 
-        return $q->paginate($this->perPage);
+        $page = $q->paginate($this->perPage);
+        // 🧩 묶인 품목은 그 차 바로 아래 줄에 붙인다(같은 쪽에 있을 때) — 부모 · 자식처럼 보이게.
+        $rows = $page->getCollection();
+        if ($rows->contains(fn ($v) => $v->hold_vehicle_id !== null)) {
+            $ids = $rows->pluck('id')->all();
+            $children = $rows->filter(fn ($v) => $v->hold_vehicle_id !== null && in_array($v->hold_vehicle_id, $ids, true))->groupBy('hold_vehicle_id');
+            $ordered = collect();
+            foreach ($rows as $v) {
+                if ($v->hold_vehicle_id !== null && isset($children[$v->hold_vehicle_id])) {
+                    continue;   // 부모 뒤에 붙는다
+                }
+                $ordered->push($v);
+                foreach ($children[$v->id] ?? [] as $child) {
+                    $ordered->push($child);
+                }
+            }
+            $page->setCollection(new \Illuminate\Database\Eloquent\Collection($ordered->all()));
+        }
+
+        return $page;
     }
 
     /**
@@ -3632,10 +3657,10 @@ new #[Layout('components.layouts.app')] class extends Component {
         if ($this->bulkDateScope === 'selected') {
             $ids = array_values(array_unique(array_filter(array_map('intval', $this->shipDocIds))));
 
-            return Vehicle::whereIn('id', $ids === [] ? [0] : $ids);
+            return Vehicle::query()->cars()->whereIn('id', $ids === [] ? [0] : $ids);
         }
 
-        return $this->filteredVehicleQuery();
+        return $this->filteredVehicleQuery()->cars();   // 🧩 품목은 선적일 · 반입지가 없다
     }
 
     /**
@@ -3767,7 +3792,43 @@ new #[Layout('components.layouts.app')] class extends Component {
      *                             false 로 부른다(자기 자신으로 자기를 세면 항상 전체가 된다).
      * @param  bool  $withBoard  board 요청 뱃지 필터 적용 여부. 위와 같은 이유로 그 pill 카운트에선 false.
      */
+    /**
+     * 🧩 홀딩(묶음) 따라오기 (jin 2026-12-03 · 12-05 «무엇으로 검색해도 묶인 것은 무조건 따라오게»).
+     *
+     * 검색 · 필터에 **한쪽만** 걸려도 둘 다 나온다 — 걸린 차에 묶인 품목, 걸린 품목이 묶인 차를 결과에 더한다.
+     * 조건마다 따로 처리하지 않고 조회 맨 끝에서 한 번에 붙인다(검색 칸이 늘어도 빠지지 않는다).
+     * 목록 · 건수 · 합계 · 엑셀이 전부 이 함수를 거치므로 숫자가 서로 맞는다. 묶음이 하나도 없으면 종전 조회 그대로다.
+     * 🚫 일괄 도구(선적일 · 반입지 기입)는 따라온 품목을 대상으로 삼지 않는다 — bulkDateTargetQuery 가 차량만 고른다.
+     */
     private function filteredVehicleQuery(bool $withSailing = true, bool $withBoard = true)
+    {
+        if (! $this->anyHoldExists()) {
+            return $this->filteredVehicleQueryCore($withSailing, $withBoard);
+        }
+        $core = fn () => $this->filteredVehicleQueryCore($withSailing, $withBoard)->reorder();
+        // 따라온 줄도 내 담당 범위 안이어야 한다(Core 와 같은 판정)
+        $user = auth()->user();
+        $own = $user && ! $user->isAdmin() && ! $user->isManager() && $user->role === '영업';
+        $team = $user && ! $user->isAdmin() && ! $user->isManager() && $user->role === '관리';
+
+        return Vehicle::query()
+            ->when($own, fn ($q) => $q->where('vehicles.salesman_id', $user->ownSalesmanScopeId()))
+            ->when($team, fn ($q) => $q->whereIn('vehicles.salesman_id', $user->getSubordinateSalesmanIds()))
+            ->where(fn ($w) => $w
+                ->whereIn('vehicles.id', $core()->select('vehicles.id'))
+                ->orWhereIn('vehicles.hold_vehicle_id', $core()->select('vehicles.id'))
+                ->orWhereIn('vehicles.id', $core()->whereNotNull('vehicles.hold_vehicle_id')->select('vehicles.hold_vehicle_id')));
+    }
+
+    /** 묶음이 하나라도 있나 — 없으면 따라오기 조회를 아예 만들지 않는다(요청당 한 번만 센다). */
+    private ?bool $holdExists = null;
+
+    private function anyHoldExists(): bool
+    {
+        return $this->holdExists ??= Vehicle::query()->whereNotNull('hold_vehicle_id')->exists();
+    }
+
+    private function filteredVehicleQueryCore(bool $withSailing = true, bool $withBoard = true)
     {
         $dateColumn = match ($this->dateType) {
             'sale'           => 'sale_date',
@@ -3796,6 +3857,8 @@ new #[Layout('components.layouts.app')] class extends Component {
             //   차량관리 UI 는 search / vinSearch 를 별도 칸으로 노출(item 3, 숫자·코드 충돌 방지),
             //   선적요청 검색(searchAccum)은 둘 다 세팅해 '차번호 OR VIN' 통합검색을 유지한다.
             ->searchAny($this->search, $this->vinSearch)
+            ->when($this->kindFilter === 'item', fn ($q) => $q->items())
+            ->when($this->kindFilter === 'car', fn ($q) => $q->cars())
             ->when($this->ids !== '', fn ($q) => $q->whereIn('id', array_filter(array_map('intval', explode(',', $this->ids)))))
             // 🎯 「매입중」은 넓다 — 매입 잔금이 남았으면 판매중·선적완료여도 매입중이다(jin 2026-09-10).
             //    조건은 Vehicle::scopeProgressStage 단일 출처 — 대시보드 카운트도 같은 걸 써서 숫자가 안 갈린다.
@@ -5139,8 +5202,9 @@ new #[Layout('components.layouts.app')] class extends Component {
     /** 목록 필터·정렬·페이지 칸 — 이게 바뀐 건 「폼을 고친 것」이 아니다(#[Url] 프로퍼티 + 정렬·컬럼). */
     private const NON_FORM_PROPS = [
         'search', 'dateType', 'dateFrom', 'dateTo', 'progressFilter', 'excludeStatuses', 'sailingFilter',
-        'shipmentFilter', 'shipmentMonth', 'boardFilters', 'cancelFilter', 'taskFilter', 'freightExact',
+        'shipmentFilter', 'shipmentMonth', 'boardFilters', 'cancelFilter', 'kindFilter', 'taskFilter', 'freightExact',
         'vinSearch', 'action', 'salesmanId', 'ids', 'openVehicle', 'openTab', 'create', 'buyerId', 'perPage',
+        'holdItemIds',   // 목록에서 홀딩하려고 체크한 품목 — 차량 폼이 아니다
         'sortColumn', 'sortDirection', 'sortExtra', 'visibleColumns', 'page', 'paginators',
         // 미입금 우회 승인 칸 — 차량 폼이 아니라 [승인 기록] 전용 입력이다(2026-11-14)
         'overrideStage', 'overrideReason',
@@ -5196,6 +5260,89 @@ new #[Layout('components.layouts.app')] class extends Component {
     private function selfSaveKey(): string
     {
         return 'vehicle_self_save:'.$this->getId();
+    }
+
+    /** 🧩 품목 창이 저장했다 — 이 요청이 목록을 다시 그린다(할 일은 없다). */
+    #[On('item-saved')]
+    public function itemSavedRefresh(): void
+    {
+        $this->holdExists = null;
+        unset($this->vehicles, $this->itemCount, $this->heldOfEditing);
+    }
+
+    /** 🧩 목록 위 「차량 N대 · 품목 M건」의 품목 수 — 지금 필터에 걸린 것(따라온 줄 포함). 품목이 없으면 0. */
+    #[Computed]
+    public function itemCount(): int
+    {
+        return (int) $this->filteredVehicleQuery()->items()->count();
+    }
+
+    /** 🧩 지금 열린 차에 묶인 품목들과 「차 · 품목 모두 다 받았나」. */
+    #[Computed]
+    public function heldOfEditing(): array
+    {
+        if (! $this->editingId) {
+            return ['items' => collect(), 'all_paid' => false];
+        }
+        $items = Vehicle::query()->items()->where('hold_vehicle_id', $this->editingId)->with(['finalPayments', 'receivableHistories'])->orderBy('id')->get();
+        if ($items->isEmpty()) {
+            return ['items' => $items, 'all_paid' => false];
+        }
+        $car = Vehicle::with(['finalPayments', 'receivableHistories'])->find($this->editingId);
+
+        return ['items' => $items, 'all_paid' => $car !== null && (float) $car->sale_price > 0 && $car->sale_unpaid_amount <= 0
+            && $items->every(fn (Vehicle $i) => $i->sale_unpaid_amount <= 0)];
+    }
+
+    /**
+     * 🧩 목록에서 체크로 묶기 (jin 2026-12-05 «차량번호를 바로 모르면 등록 뒤에 묶을 수도») — 체크한 차량 1대에 체크한 품목들을 묶는다.
+     * 같은 바이어끼리만 · 둘 다 내 담당 범위 안. 품목 창의 「묶을 차량번호」와 같은 규칙이다.
+     */
+    public function holdSelected(): void
+    {
+        $user = auth()->user();
+        $itemIds = array_values(array_unique(array_filter(array_map('intval', $this->holdItemIds))));
+        $cars = Vehicle::query()->cars()->whereIn('id', array_values(array_filter(array_map('intval', $this->shipDocIds))) ?: [0])->get();
+        if ($itemIds === []) {
+            return;
+        }
+        if ($cars->count() !== 1) {
+            $this->dispatch('notify', message: __('item.err_hold_one_car', ['count' => $cars->count()]), type: 'warning');
+
+            return;
+        }
+        $car = $cars->first();
+        $items = Vehicle::query()->items()->whereIn('id', $itemIds)->get();
+        if (! $user->canScopeVehicle($car) || $items->contains(fn (Vehicle $i) => ! $user->canScopeVehicle($i))) {
+            $this->dispatch('notify', message: __('item.err_hold_scope'), type: 'warning');
+
+            return;
+        }
+        if ($items->contains(fn (Vehicle $i) => (int) $i->buyer_id !== (int) $car->buyer_id)) {
+            $this->dispatch('notify', message: __('item.err_hold_buyer'), type: 'warning');
+
+            return;
+        }
+        foreach ($items as $i) {
+            $i->update(['hold_vehicle_id' => $car->id]);
+        }
+        $this->holdItemIds = [];
+        $this->holdExists = null;
+        unset($this->vehicles, $this->itemCount, $this->heldOfEditing);
+        $this->dispatch('notify', message: __('item.hold_done', ['count' => $items->count(), 'plate' => $car->vehicle_number]));
+    }
+
+    /** 🧩 묶음 풀기 — 그 차와 품목을 둘 다 다룰 수 있는 사람만. 자동으로는 풀지 않는다(jin 12-03). */
+    public function releaseHold(int $itemId): void
+    {
+        $user = auth()->user();
+        $item = Vehicle::query()->items()->whereNotNull('hold_vehicle_id')->findOrFail($itemId);
+        $car = Vehicle::query()->cars()->find($item->hold_vehicle_id);
+        abort_unless($user->canScopeVehicle($item) && ($car === null || $user->canScopeVehicle($car)), 403);
+        $item->update(['hold_vehicle_id' => null]);
+        $this->holdExists = null;
+        unset($this->vehicles, $this->itemCount, $this->heldOfEditing);
+        $this->dispatch('notify', message: __('item.hold_released'));
     }
 
     /** 다른 탭(같은 브라우저)이 「차량에 뭔가 썼다」고 알려 왔다 — app.js BroadcastChannel → Livewire.dispatch. */
@@ -5272,6 +5419,12 @@ new #[Layout('components.layouts.app')] class extends Component {
         //    이 차 nice_raw 로 들어간다(신규 등록은 resetForm 이 비웠지만 편집 열기엔 없었다). 3사 830대가 그렇게 섞였다.
         $this->niceRaw = [];
         $v = Vehicle::with(['finalPayments', 'purchaseBalancePayments'])->findOrFail($id);
+        // 🧩 품목(부품 · 기타)은 차량 창이 아니라 품목 창이 연다 — 차량 창의 탭 · 서류 · 게이트는 품목에 없다.
+        if ($v->isItem()) {
+            $this->dispatch('open-item-panel', id: $v->id);
+
+            return;
+        }
 
         // C7-b — 영업 role은 본인 담당 차량만 편집 가능.
         // 관리 role은 본인 팀(부하 영업담당) 차량만 — 목록 스코프(managerScopeSalesmanIds)와 동일 기준.
@@ -8852,7 +9005,8 @@ new #[Layout('components.layouts.app')] class extends Component {
 <div class="flex items-center justify-between">
     <div>
         <h1 class="text-xl font-bold text-gray-800">{{ __('vehicle.title') }}</h1>
-        <p class="mt-0.5 text-xs text-gray-500">{{ __('vehicle.total', ['count' => $this->vehicles->total()]) }}</p>
+        @php $itemCnt = $this->itemCount; @endphp
+        <p class="mt-0.5 text-xs text-gray-500" data-vehicle-count>{{ $itemCnt > 0 ? __('item.count', ['cars' => number_format($this->vehicles->total() - $itemCnt), 'items' => number_format($itemCnt)]) : __('vehicle.total', ['count' => $this->vehicles->total()]) }}</p>
     </div>
     <div class="flex items-center gap-2">
         <select wire:model.live="perPage" class="input-filter">
@@ -8862,6 +9016,7 @@ new #[Layout('components.layouts.app')] class extends Component {
             <option value="100">{{ __('vehicle.per_page', ['count' => 100]) }}</option>
             <option value="0">{{ __('vehicle.per_page_count_only') }}</option>
         </select>
+        <button type="button" x-on:click="$dispatch('open-item-panel')" class="rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-bold text-red-600 hover:bg-red-50" data-item-create>＋ {{ __('item.create_btn') }}</button>
         <button wire:click="openCreate" class="btn-primary">
             <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
             {{ __('vehicle.create_btn') }}
@@ -8886,7 +9041,7 @@ new #[Layout('components.layouts.app')] class extends Component {
     <div class="flex items-baseline gap-1.5">
         <span class="text-sm">🚗</span>
         <span class="text-[11px] text-gray-500">{{ __('vehicle.stat.count') }}</span>
-        <span class="text-sm font-bold text-gray-800">{{ number_format($this->vehicles->total()) }}<span class="ml-0.5 text-xs font-normal text-gray-400">{{ __('vehicle.stat.unit') }}</span></span>
+        <span class="text-sm font-bold text-gray-800">{{ number_format($this->vehicles->total() - $this->itemCount) }}<span class="ml-0.5 text-xs font-normal text-gray-400">{{ __('vehicle.stat.unit') }}</span></span>
     </div>
     <span class="h-4 w-px bg-gray-200"></span>
     {{-- 판매총액합 — 통화별 (jin 2026-07-20) --}}
@@ -9062,6 +9217,9 @@ new #[Layout('components.layouts.app')] class extends Component {
                 (안 묶으면 입력칸에 옛 이름이 남는다). 비우기 = 입력칸 오른쪽 × = 「바이어 전체」. --}}
         <x-erp.combobox wire:key="veh-buyer-{{ $buyerId }}" model="buyerId" :options="$this->buyersForFilter"
             :selected="$buyerId" placeholder="{{ __('vehicle.all_buyers') }}" class="w-44" />
+        {{-- 🧩 구분(차량 / 품목) — 값이 글자인 목록이라 options 는 비우고 extra 로 준다(list-screen-commons). --}}
+        <x-erp.combobox wire:key="veh-kind-{{ $kindFilter }}" model="kindFilter" :options="[]" :extra="['car' => __('item.kind_car'), 'item' => __('item.kind_item')]"
+            :selected="$kindFilter" placeholder="{{ __('item.kind_all') }}" class="w-28" />
         {{-- 매입취소 필터 (jin 2026-07-18) — 취소/취소완료 구분 솔팅 --}}
         <select wire:model.live="cancelFilter" class="input-filter">
             <option value="">{{ __('vehicle.cancel_filter.all') }}</option>
@@ -9377,6 +9535,16 @@ new #[Layout('components.layouts.app')] class extends Component {
                     class="rounded border border-teal-300 bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-500">
                 ✓ {{ __('vehicle.bulk_clear.btn') }}
             </button>
+        @endif
+        {{-- 🧩 묶기(홀딩) — 품목을 체크했을 때만 뜬다(jin 2026-12-05: 새 줄을 만들지 말고 이 줄의 통관 체크 일괄과 선적일 사이에).
+             체크한 차량 1대에 체크한 품목들을 묶는다. 수출통관 권한과 무관하게 보여야 해서 위아래 조건을 끊었다. --}}
+        @if($holdItemIds !== [])
+            <button type="button" wire:click="holdSelected" title="{{ __('item.hold_pick_bar', ['count' => count($holdItemIds)]) }}"
+                    class="rounded border border-indigo-300 bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500" data-hold-apply>
+                🔗 {{ __('item.hold_pick_btn') }} ({{ count($holdItemIds) }})
+            </button>
+        @endif
+        @if(auth()->user()?->canAccessClearance())
             {{-- ①-C 선적일·ETA·VSL·반입지 일괄 (jin 2026-10-30) — 상단 버튼은 「필터 전체」, 여기는 「체크한 선택」만.
                  같은 모달·같은 충돌 경고(선박명·반입지)를 쓰고 대상만 다르다. 성공해도 선택은 비우지 않는다(이어서 묶기). --}}
             <button type="button" wire:click="openBulkDate('selected')"
@@ -9513,6 +9681,7 @@ new #[Layout('components.layouts.app')] class extends Component {
                                class="rounded border-gray-300" title="{{ __('vehicle.shipdoc_select_all') }}" />
                     @endif
                 </th>
+                <th class="pb-2 pr-2 font-medium whitespace-nowrap">{{ __('item.kind_col') }}</th>
                 <th class="pb-2 pr-4 font-medium">{!! $sortBtn('vehicle_number', __('vehicle.col.number')) !!}</th>
                 @php if ($this->colOn('brand_model')): @endphp<th class="pb-2 pr-4 font-medium" x-show="visible['brand_model']">{!! $sortBtn('brand', __('vehicle.col.brand_model')) !!}</th>@php endif; @endphp
                 @php if ($this->colOn('vin')): @endphp<th class="pb-2 pr-4 font-medium" x-show="visible['vin']">{!! $sortBtn('nice_reg_vin', __('vehicle.col.vin')) !!}</th>@php endif; @endphp
@@ -9582,12 +9751,27 @@ new #[Layout('components.layouts.app')] class extends Component {
                 @endif
             >
                 <td class="py-3 pr-2" @click.stop>
-                    @if($v->sales_channel === 'export')
+                    @if($v->isItem())
+                        {{-- 🧩 품목은 서류 선택(shipDocIds)에 넣지 않는다 — 홀딩용으로 따로 고른다. --}}
+                        <input type="checkbox" wire:model.live="holdItemIds" value="{{ $v->id }}" class="rounded border-blue-300 text-blue-600" title="{{ __('item.hold_pick_title') }}" data-hold-pick />
+                    @elseif($v->sales_channel === 'export')
                         <input type="checkbox" wire:model.live="shipDocIds" value="{{ $v->id }}" class="rounded border-gray-300" title="{{ __('vehicle.shipdoc_select_title') }}" />
                     @endif
                 </td>
+                <td class="py-3 pr-2 whitespace-nowrap text-xs" data-kind="{{ $v->isItem() ? 'item' : 'car' }}">
+                    @if($v->isItem())<span class="badge-blue rounded-full px-1.5 py-0.5 text-[10px] font-bold">{{ __('item.kind_item') }}</span>@else<span class="text-gray-500">{{ __('item.kind_car') }}</span>@endif
+                </td>
                 <td class="py-3 pr-4 font-mono font-medium text-gray-800">
+                    @if($v->isItem())
+                        {{-- 🧩 품목 — 차량번호 자리에 품목명, 번호는 작게. 묶여 있으면 어느 차인지. --}}
+                        <span class="font-sans">{{ $v->hold_vehicle_id ? '└ ' : '' }}{{ $v->item_name }}</span>
+                        <span class="block text-[10px] font-normal text-gray-500">{{ $v->vehicle_number }}@if($v->holdVehicle) · {{ __('item.held_child', ['plate' => $v->holdVehicle->vehicle_number]) }}@endif</span>
+                    @else
                     {{ $v->vehicle_number }}
+                    @if(($v->held_items_count ?? 0) > 0)
+                        <span class="ml-1 whitespace-nowrap rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700" data-held-badge>{{ __('item.held_badge', ['count' => $v->held_items_count]) }}</span>
+                    @endif
+                    @endif
                     {{-- karaba(2026-07-12): 매매상 잔금 10일 임박 배지 (거래처구분 매매상 + 계약금 + 미납) --}}
                     @php $balDays = $v->purchase_balance_due_days; @endphp
                     @if($balDays !== null)
@@ -9647,7 +9831,7 @@ new #[Layout('components.layouts.app')] class extends Component {
                 </td>@php endif; @endphp
                 @php if ($this->colOn('vin')): @endphp<td class="py-3 pr-4 font-mono text-xs text-gray-600" x-show="visible['vin']">{{ $v->nice_reg_vin ?: '-' }}</td>@php endif; @endphp
                 <td class="py-3 pr-4">
-                    <span class="badge {{ $badgeClass }}" title="{{ __('domain.progress_hint.'.$status) }}">{{ __('domain.progress.'.$status) }}</span>
+                    @if($v->isItem())<span class="badge {{ $status === '거래완료' ? 'badge-green' : 'badge-amber' }}">{{ $status === '거래완료' ? __('item.status_done') : __('item.status_receiving') }}</span>@else<span class="badge {{ $badgeClass }}" title="{{ __('domain.progress_hint.'.$status) }}">{{ __('domain.progress.'.$status) }}</span>@endif
                     {{-- 운항 뱃지 (jin 2026-08-09) — 진행상태와 별개 축이라 나란히 붙인다. 도착은 ETA 경과 = 추정. --}}
                     @if($v->sailing_status === \App\Models\Vehicle::SAILING_IN_TRANSIT)
                         <span class="badge badge-blue" title="{{ __('vehicle.tooltip.sailing', ['ship' => $v->shipping_date?->format('Y-m-d'), 'eta' => $v->eta_date?->format('Y-m-d')]) }}">🚢</span>
@@ -9755,7 +9939,7 @@ new #[Layout('components.layouts.app')] class extends Component {
                 </td>
             </tr>
             @empty
-            <tr><td colspan="32" class="py-12 text-center text-sm text-gray-400">
+            <tr><td colspan="33" class="py-12 text-center text-sm text-gray-400">
                 @if ($this->perPage === 0)
                     {{ __('vehicle.count_only_hint', ['count' => $this->vehicles->total()]) }}
                 @else
@@ -9914,13 +10098,14 @@ function vehicleColumnsToggle(columns, serverKnows) {
     @endphp
     <div wire:key="vcard-{{ $v->id }}" class="card-tight flex items-center justify-between cursor-pointer" wire:click="openEdit({{ $v->id }})">
         <div class="flex items-center gap-2">
-            @if($v->sales_channel === 'export')
+            @if($v->sales_channel === 'export' && ! $v->isItem())
                 <input type="checkbox" wire:model.live="shipDocIds" value="{{ $v->id }}" @click.stop
                        class="rounded border-gray-300" title="{{ __('vehicle.shipdoc_select_title') }}" />
             @endif
         <div class="space-y-0.5">
             <div class="font-mono font-semibold text-gray-800">
-                {{ $v->vehicle_number }}
+                @if($v->isItem())<span class="badge-blue mr-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold">{{ __('item.kind_item') }}</span><span class="font-sans">{{ $v->item_name }}</span> <span class="text-[10px] font-normal text-gray-500">{{ $v->vehicle_number }}</span>@else{{ $v->vehicle_number }}@endif
+                @if(! $v->isItem() && ($v->held_items_count ?? 0) > 0)<span class="ml-1 whitespace-nowrap rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">{{ __('item.held_badge', ['count' => $v->held_items_count]) }}</span>@endif
                 @php $balDaysM = $v->purchase_balance_due_days; @endphp
                 @if($balDaysM !== null)
                     <span class="ml-1 whitespace-nowrap rounded-full bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
@@ -9930,7 +10115,7 @@ function vehicleColumnsToggle(columns, serverKnows) {
             </div>
             <div class="text-xs text-gray-500">{{ $v->brand }} {{ $v->model_type }}<x-erp.deal-badge :type="$v->deal_type" /></div>
             <div class="flex items-center gap-1.5">
-                <span class="badge {{ $badgeClass }}" title="{{ __('domain.progress_hint.'.$status) }}">{{ __('domain.progress.'.$status) }}</span>
+                @if($v->isItem())<span class="badge {{ $status === '거래완료' ? 'badge-green' : 'badge-amber' }}">{{ $status === '거래완료' ? __('item.status_done') : __('item.status_receiving') }}</span>@else<span class="badge {{ $badgeClass }}" title="{{ __('domain.progress_hint.'.$status) }}">{{ __('domain.progress.'.$status) }}</span>@endif
                 @if($v->sailing_status === \App\Models\Vehicle::SAILING_IN_TRANSIT)
                     <span class="badge badge-blue">🚢</span>
                 @elseif($v->sailing_status === \App\Models\Vehicle::SAILING_ARRIVED)
@@ -10007,6 +10192,7 @@ function vehicleColumnsToggle(columns, serverKnows) {
                         if ($wire.dealFilter) p.set('deal', $wire.dealFilter);
                         if ($wire.shipmentFilter) p.set('ship', $wire.shipmentFilter);
                         if ($wire.shipmentMonth) p.set('shipmonth', $wire.shipmentMonth);
+                        if ($wire.kindFilter) p.set('kind', $wire.kindFilter);   // 🧩 구분(차량 / 품목)
                         {{-- board 요청 뱃지 필터 — 안 넘기면 화면은 6대인데 엑셀은 전체가 나온다. --}}
                         if ($wire.boardFilters && $wire.boardFilters.length) p.set('brq', $wire.boardFilters.join(','));
                         p.set('dateType', $wire.dateType || 'purchase');
@@ -10390,6 +10576,26 @@ function vehicleColumnsToggle(columns, serverKnows) {
          app.js 의 commit 훅이 이 표식을 읽는다 — 이름을 바꾸면 그쪽도 같이 고칠 것. --}}
     <div class="flex-1 overflow-y-auto px-5 py-5" data-panel-scroll="{{ $editingId ?? 'new' }}">
         <div>
+        {{-- 🧩 홀딩 — 이 차에 묶인 품목(jin 2026-12-03). 미수가 남으면 B/L 을 못 붙인다(Vehicle::blHoldBlocker). 자동으로는 풀지 않는다. --}}
+        @php $held = $editingId ? $this->heldOfEditing : ['items' => collect(), 'all_paid' => false]; @endphp
+        @if($held['items']->isNotEmpty())
+            <div class="mb-4 rounded-md border px-3 py-2 text-xs {{ $held['all_paid'] ? 'border-green-300 bg-green-50 text-green-800' : 'border-red-300 bg-red-50 text-red-800' }}" data-hold-banner="{{ $held['all_paid'] ? 'done' : 'unpaid' }}">
+                <div class="font-bold">🔗 {{ $held['all_paid'] ? __('item.hold_banner_done', ['count' => $held['items']->count()]) : __('item.hold_banner_unpaid', ['count' => $held['items']->count()]) }}</div>
+                <ul class="mt-1 space-y-1">
+                    @foreach($held['items'] as $hi)
+                        <li class="flex flex-wrap items-center gap-2" wire:key="held-{{ $hi->id }}">
+                            <span>{{ $hi->item_name }} <span class="font-mono text-[10px] opacity-70">{{ $hi->vehicle_number }}</span></span>
+                            @if($hi->sale_unpaid_amount > 0)
+                                <span class="font-bold">{{ __('item.hold_row_unpaid', ['amount' => $hi->currency.' '.number_format((float) $hi->sale_unpaid_amount, $hi->currency === 'KRW' ? 0 : 2)]) }}</span>
+                            @else
+                                <span>{{ __('item.status_done') }}</span>
+                            @endif
+                            <button type="button" wire:click="releaseHold({{ $hi->id }})" wire:confirm="{{ __('item.hold_release') }}?" class="rounded border border-current px-1.5 py-0.5 text-[10px] font-bold">{{ __('item.hold_release') }}</button>
+                        </li>
+                    @endforeach
+                </ul>
+            </div>
+        @endif
 
         {{-- ─── 기본정보 탭 ─────────────────────────────── --}}
         <div x-show="tab === 'basic'" x-cloak>
@@ -14587,5 +14793,7 @@ function vehicleColumnsToggle(columns, serverKnows) {
 
 {{-- 🏦 은행 서류 모달 (jin 2026-11-24) — 패널 서류탭·목록 선택 두 입구가 같은 컴포넌트를 연다(섬 밖에 한 번만). --}}
 <livewire:erp.vehicles.bank-remittance :key="'bank-remittance'" />
+{{-- 🧩 품목 창 — 상태를 가진 자식이라 key 를 고정한다(SKILLS §8 #139). --}}
+<livewire:erp.vehicles.item-panel :key="'item-panel'" />
 
 </div>{{-- /root --}}

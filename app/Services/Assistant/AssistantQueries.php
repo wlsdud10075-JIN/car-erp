@@ -83,7 +83,7 @@ class AssistantQueries
         }
         $aggregates = [];
 
-        Vehicle::query()
+        Vehicle::query()->cars()
             ->when($salesmanIds !== null, fn ($q) => $q->whereIn('salesman_id', $salesmanIds))
             ->whereBetween('sale_date', [$dateFrom, $dateTo])
             ->whereNotNull('salesman_id')

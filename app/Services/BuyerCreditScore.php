@@ -137,7 +137,7 @@ class BuyerCreditScore
         $buyerId = $buyer->getKey();
 
         // ① 거래완료 건수
-        $completed = (int) DB::table('vehicles')->whereNull('deleted_at')
+        $completed = (int) DB::table('vehicles')->whereNull('deleted_at')->where('kind', 'car')   // 품목의 「다 받음」은 거래 건수로 치지 않는다
             ->where('buyer_id', $buyerId)->where('progress_status_cache', '거래완료')->count();
 
         // ② 손실 이력 — 누적 판매액 대비
@@ -146,7 +146,7 @@ class BuyerCreditScore
             ->whereNull('v.deleted_at')->where('v.buyer_id', $buyerId)
             ->where('rh.method', 'write_off')->sum('rh.amount');
 
-        $soldKrw = (float) DB::table('vehicles')->whereNull('deleted_at')
+        $soldKrw = (float) DB::table('vehicles')->whereNull('deleted_at')->where('kind', 'car')
             ->where('buyer_id', $buyerId)->where('sale_price', '>', 0)
             ->where('exchange_rate', '>', 0)
             ->selectRaw('COALESCE(SUM(sale_price * exchange_rate), 0) as s')->value('s');

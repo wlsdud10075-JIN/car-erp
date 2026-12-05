@@ -70,7 +70,8 @@ class InternalPortalController extends Controller
     /** 영업 본인 담당 차량 base 쿼리 (IDOR 단일출처). */
     private function ownVehicles(int $salesmanId)
     {
-        return Vehicle::query()->whereNull('deleted_at')->where('salesman_id', $salesmanId);
+        // 🧩 품목(부품 · 기타)은 board 에 내보내지 않는다 — 1차는 ERP 에서만(jin 2026-12-02). 미수 · 매입 탭에도 안 나온다.
+        return Vehicle::query()->cars()->whereNull('deleted_at')->where('salesman_id', $salesmanId);
     }
 
     /**
@@ -738,7 +739,7 @@ class InternalPortalController extends Controller
         $b = Buyer::query()->whereKey($id)->first();
         abort_if($b === null, 404);
 
-        $sold = fn () => Vehicle::query()->where('buyer_id', $b->id)->where('sale_price', '>', 0);
+        $sold = fn () => Vehicle::query()->cars()->where('buyer_id', $b->id)->where('sale_price', '>', 0);
         $vid = (int) $request->query('vehicle_id', 0);
         $claimCar = $vid > 0 ? $sold()->whereKey($vid)->with(['finalPayments', 'receivableHistories'])->first() : null;
         if ($claimCar === null && ! VehicleClaim::where('buyer_id', $b->id)->exists()) {

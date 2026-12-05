@@ -76,6 +76,8 @@ class PortalVehicleController extends Controller
         //    🚫 PHP 메모리 한도를 올려서 넘기지 말 것 — 다음 임계에서 또 같은 방식으로 죽는다.
         $data = [];
         $query = Vehicle::query()
+            // 🧩 품목(부품 · 기타)은 바이어 사이트에 내보내지 않는다(1차는 ERP 에서만). 🚨 PortalBuyerController 의 vehicles_count 와 같은 집합이어야 한다.
+            ->cars()
             // 🚨 바이어 미정(투기 매입)은 어느 바이어에게도 발행하지 않는다 — 이게 IDOR 경계다.
             ->whereNotNull('buyer_id')
             // 🚨 `finalPayments`·`receivableHistories` 는 `sale_unpaid_amount` 가 쓰는 관계다.

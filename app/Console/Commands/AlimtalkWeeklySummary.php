@@ -68,7 +68,7 @@ class AlimtalkWeeklySummary extends Command
         $start = now()->subWeeks($weeksAgo)->startOfWeek();
         $end = now()->subWeeks($weeksAgo)->endOfWeek();
 
-        $saleRows = Vehicle::query()
+        $saleRows = Vehicle::query()->cars()   // 품목은 매출 · 판매 대수에 넣지 않는다
             ->where('sale_price', '>', 0)
             ->whereBetween('sale_date', [$start->toDateString(), $end->toDateString()])
             ->with('salesman')

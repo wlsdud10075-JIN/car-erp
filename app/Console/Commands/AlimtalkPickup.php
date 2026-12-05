@@ -43,7 +43,7 @@ class AlimtalkPickup extends Command
             }
 
             $cutoff = now()->subDays(2)->toDateString();
-            $candidates = Vehicle::query()
+            $candidates = Vehicle::query()->cars()   // 품목은 「가져올 차」가 아니다
                 ->where('purchase_price', '>', 0)
                 ->whereNotNull('purchase_date')
                 ->where('purchase_date', '<=', $cutoff)

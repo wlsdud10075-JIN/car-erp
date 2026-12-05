@@ -71,6 +71,7 @@ return [
         'blocked_bl_no_loading_location' => 'No loading location — enter it on the Export tab first',
         'blocked_bl_no_sale_price' => 'No sale price — unpaid ratio cannot be evaluated',
         'blocked_bl_unpaid' => 'Balance unpaid — needs full payment or a B/L unpaid-export override',
+        'blocked_bl_hold_unpaid' => 'A held item still has an unpaid balance — collect it, release the hold, or get a B/L unpaid-export override',
         'type_deregistration' => 'Deregistration (a different file per vehicle)',
         'over_max' => ':count vehicles — deregistration allows :max at a time. Narrow the selection.',
         'picked' => ':count file(s) attached',

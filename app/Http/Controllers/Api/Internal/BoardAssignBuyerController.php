@@ -61,7 +61,7 @@ class BoardAssignBuyerController extends Controller
         }
 
         return DB::transaction(function () use ($request, $id, $salesman, $data, $rate, $email) {
-            $vehicle = Vehicle::query()->whereNull('deleted_at')->where('salesman_id', $salesman->id)
+            $vehicle = Vehicle::query()->cars()->whereNull('deleted_at')->where('salesman_id', $salesman->id)
                 ->whereKey($id)->lockForUpdate()->first();
             abort_if($vehicle === null, 403);
 
