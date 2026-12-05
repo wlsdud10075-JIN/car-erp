@@ -8,20 +8,26 @@ use App\Http\Middleware\AiConnectorRequest;
 use App\Mcp\Servers\ErpServer;
 use App\Mcp\Tools\AlimtalkGuideTool;
 use App\Mcp\Tools\CapitalStatusTool;
+use App\Mcp\Tools\DomesticPayoutCompositionTool;
 use App\Mcp\Tools\GuideSearchTool;
+use App\Mcp\Tools\HistoryTrendTool;
 use App\Mcp\Tools\MyAccountTool;
 use App\Mcp\Tools\PayoutBatchesTool;
+use App\Mcp\Tools\PayoutCompositionTool;
 use App\Mcp\Tools\ReceivablesChangesTool;
 use App\Mcp\Tools\ReceivablesSummaryTool;
 use App\Mcp\Tools\SalesByBuyerTool;
 use App\Mcp\Tools\SalesMonthlyTool;
+use App\Mcp\Tools\SalesPaymentAnalysisTool;
 use App\Mcp\Tools\StockStatusTool;
 use App\Mcp\Tools\UsersListTool;
 use App\Mcp\Tools\VehicleLookupTool;
+use App\Models\AiConnectorCall;
 use App\Models\AuditLog;
 use App\Models\Buyer;
 use App\Models\CashSnapshot;
 use App\Models\Country;
+use App\Models\DailyStatSnapshot;
 use App\Models\FinalPayment;
 use App\Models\Port;
 use App\Models\Salesman;
@@ -31,6 +37,7 @@ use App\Models\SettlementPayoutBatch;
 use App\Models\User;
 use App\Models\Vehicle;
 use App\Services\AiConnector\AlimtalkQueries;
+use App\Services\AiConnector\AnalysisQueries;
 use App\Services\AiConnector\CallLog;
 use App\Services\AiConnector\FinanceQueries;
 use App\Services\AiConnector\SalesQueries;
@@ -41,6 +48,7 @@ use App\Support\AlimtalkTemplates;
 use App\Support\ViewerGuard;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
@@ -359,6 +367,307 @@ class AiConnectorTest extends TestCase
         $this->assertStringNotContainsString('company_net', json_encode($q->payoutBatches($admin)));
     }
 
+    /**
+     * 💸 월정산 송금 구성(월별 비교) — 월정산 화면을 보는 사람에게, 카드와 같은 값(승인 회차 = 박제)으로.
+     * 항목을 더하면 송금 총액이 되고 안 맞으면 미설명 차액으로 보인다. 급여 합계는 급여 칸을 전부 볼 수 있는 사람에게만 — 아니면 송금 총액도 같이 뺀다.
+     */
+    public function test_payout_composition_closes_to_the_transfer_total_and_hides_payroll_without_permission(): void
+    {
+        $admin = User::factory()->create(['permission' => 'admin', 'role' => '관리', 'email_verified_at' => now()]);
+        $q = new FinanceQueries;
+        $batch = fn (string $month, string $status, ?array $snapshot) => SettlementPayoutBatch::create(['month' => $month, 'kind' => 'month', 'status' => $status, 'submitter_id' => $admin->id,
+            'submitter_rank' => 2, 'current_level' => 3, 'total_payout' => 1_550_000, 'settlement_count' => 2, 'submitted_at' => now(), 'breakdown_snapshot' => $snapshot]);
+        $people = [
+            ['name' => '가상담당 가', 'type' => 'freelance', 'type_label' => '프리랜서', 'count' => 2, 'vehicles' => [['actual_payout' => 1_000_000], ['actual_payout' => 500_000]], 'payroll' => null,
+                'incentive' => 100_000, 'adj_carry' => -50_000, 'adj_manual' => 0, 'heyman_pay' => 200_000, 'payout' => 1_750_000, 'pension' => 0],
+            ['name' => '가상직원 다', 'type' => 'staff', 'type_label' => '직원', 'count' => 0, 'vehicles' => [], 'payroll' => 3_000_000, 'payout' => 3_000_000],
+        ];
+        $batch('2026-09', 'approved', ['month' => '2026-09', 'people' => $people, 'totals' => ['transfer_total' => 4_750_000, 'pension_total' => 0, 'company_net' => 900_000]]);
+        $batch('2026-10', 'approved', ['month' => '2026-10', 'people' => $people, 'totals' => ['transfer_total' => 4_750_007, 'pension_total' => 0]]);
+        $noSnapshot = $batch('2026-08', 'approved', null);
+        $batch('2026-11', 'pending', null);
+        $batch('2026-07', 'rejected', null);   // 반려 회차는 싣지 않는다
+
+        $out = $q->payoutComposition($admin, 6);
+        $this->assertSame(['2026-11', '2026-10', '2026-09', '2026-08'], array_column($out['months'], 'month'));
+        $this->assertSame(2, count($q->payoutComposition($admin)['months']));   // 기본 = 최근 2회차
+        $sep = $out['months'][2];
+        $this->assertTrue($out['payroll_included']);
+        $this->assertSame([2, 1_500_000, -50_000, 100_000, 200_000, 3_000_000, 4_750_000, 0],
+            [$sep['settlement_count'], $sep['settlement_payout_krw'], $sep['adj_carryover_krw'], $sep['adj_incentive_krw'], $sep['heyman_settlement_krw'], $sep['payroll_krw'], $sep['transfer_total_krw'], $sep['unexplained_krw']]);
+        $this->assertSame('2026-10-10 무렵', $sep['pay_due']);
+        $this->assertStringContainsString('승인 완료', $sep['status']);
+        $this->assertSame(7, $out['months'][1]['unexplained_krw']);   // 안 맞으면 추정하지 않고 그대로
+        $this->assertSame([2, '프리랜서 1명 · 직원 1명'], [$sep['headcount'], $sep['headcount_by_type']]);
+        // 💼 회사 순이익 = 월정산 카드가 보여 주는 값 그대로(카드 합계 띠와 같은 식)
+        $card = SettlementPayoutBatch::where('month', '2026-09')->first();
+        $this->assertSame(900_000 - $card->extraPaidOutsideTotal() + $card->leaverCompanyNet() + $card->excludedCompanyNet(), $sep['company_net_krw']);
+        $this->assertSame(900_000, $sep['company_net_krw']);
+        $this->assertSame($sep['transfer_total_krw'], $sep['actual_transfer_krw']);   // 승인 뒤 보류 · 추가가 없으면 같다
+        $this->assertStringContainsString('결재 진행 중', $out['months'][0]['status']);
+        $this->assertStringContainsString('지금 값으로 계산', $out['months'][3]['status']);
+        $this->assertNull($noSnapshot->fresh()->breakdown_snapshot);   // 읽기 전용 — 조회가 박제를 만들지 않는다
+        $json = json_encode($out, JSON_UNESCAPED_UNICODE);
+        $this->assertStringNotContainsString('가상직원', $json);
+        $this->assertStringNotContainsString('가상담당', $json);
+
+        // 급여 칸을 다 볼 수 없는 사람 — 급여도, 급여를 역산할 수 있는 송금 총액도 없다
+        Setting::updateOrCreate(['key' => 'payroll_viewers'], ['value' => json_encode(['employee' => [$this->finance->id]]), 'type' => 'string']);
+        $limited = $q->payoutComposition($admin->fresh(), 6);
+        $this->assertFalse($limited['payroll_included']);
+        $this->assertArrayNotHasKey('payroll_krw', $limited['months'][2]);
+        $this->assertArrayNotHasKey('transfer_total_krw', $limited['months'][2]);
+        $this->assertArrayNotHasKey('company_net_krw', $limited['months'][2]);
+        $this->assertSame(2, $limited['months'][2]['headcount']);   // 인원수는 금액이 아니다
+        $this->assertSame(1_500_000, $limited['months'][2]['settlement_payout_krw']);
+        $limitedJson = json_encode($limited, JSON_UNESCAPED_UNICODE);
+        $this->assertStringNotContainsString('3000000', $limitedJson);
+        $this->assertStringNotContainsString('4750000', $limitedJson);
+        Setting::where('key', 'payroll_viewers')->delete();
+
+        // 월정산 화면을 못 보는 사람 — 도구가 없다
+        $this->assertFalse($this->finance->canSeeStaffPayout());
+        $this->assertStringContainsString('권한', $q->payoutComposition($this->finance)['error']);
+        ErpServer::actingAs($this->finance)->tool(PayoutCompositionTool::class)->assertDontSee('1500000');
+        ErpServer::actingAs($admin->fresh())->tool(PayoutCompositionTool::class, ['months' => 6])->assertOk()->assertSee('4750000')->assertSee('E8E5F5');
+        ErpServer::actingAs($admin->fresh())->tool(MyAccountTool::class)->assertSee('월정산 송금 구성');
+
+        // 실제 주소(읽기 전용 강제) · 로그 라벨은 「자료 돌려줌」(AI 가 답했다는 뜻이 아니다)
+        $this->pilot($admin);
+        Passport::actingAs($admin->fresh(), [], 'api');
+        $this->postJson('/mcp/erp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => 'payout_composition', 'arguments' => ['months' => 6, 'question' => '지난달 대비 월정산 비교']]])->assertOk();
+        $this->assertSame('ok', DB::table('ai_connector_calls')->where('tool', 'payout_composition')->value('status'));
+        $this->assertSame('자료 돌려줌', CallLog::STATUS_LABELS['ok']);
+    }
+
+    /**
+     * 🔬 판매 · 입금 분석표 — 질문마다 도구를 만들지 않으려고 둔 한 도구. 기간을 안 주면 3개월이고 그 사실을 알린다 · 담당 범위 ·
+     * 「그 시점까지 받은 돈」은 미수 accessor 와 같은 재료 · 한 번에 6개월까지.
+     */
+    public function test_sales_payment_analysis_default_period_scope_and_payment_timing(): void
+    {
+        $teamless = User::factory()->create(['permission' => 'user', 'role' => '관리', 'email_verified_at' => now()]);
+        $q = new AnalysisQueries;
+        $d = fn (int $ago) => now()->subDays($ago)->toDateString();
+        Vehicle::query()->update(['sale_date' => $d(25)]);
+        $ga = Vehicle::where('vehicle_number', '가상11가1111')->first();
+        Vehicle::whereKey($ga->id)->update(['shipping_date' => $d(15)]);
+        foreach ([[6_000, 20], [4_000, 5]] as [$amount, $ago]) {   // 선적일(15일 전)까지 60% → 그 뒤 완납
+            FinalPayment::create(['vehicle_id' => $ga->id, 'amount' => $amount, 'type' => 'balance', 'payment_date' => $d($ago), 'exchange_rate' => 1400,
+                'confirmed_at' => now(), 'confirmed_by_user_id' => $this->finance->id]);
+        }
+        FinalPayment::create(['vehicle_id' => $ga->id, 'amount' => 999, 'type' => 'balance', 'payment_date' => $d(18), 'exchange_rate' => 1400]);   // 확정 전 — 세지 않는다
+
+        // 날짜 제한이 없으면 미수 accessor 가 세는 것과 같다(재료를 따로 만들지 않았다)
+        foreach (Vehicle::with(['finalPayments', 'receivableHistories'])->get() as $v) {
+            $this->assertEqualsWithDelta((float) $v->sale_total_amount - (float) $v->sale_unpaid_amount, AnalysisQueries::receivedUntil($v, null), 0.001, $v->vehicle_number);
+        }
+
+        $out = $q->analyze($this->finance);
+        $this->assertStringContainsString('기간을 말하지 않아', $out['period_note']);
+        $this->assertStringContainsString('3개월', $out['period_note']);
+        $this->assertSame(now()->startOfMonth()->subMonths(3)->toDateString().' ~ '.now()->toDateString(), $out['period']);
+        $this->assertSame(2, $out['total']['vehicle_count']);
+        $gaRow = collect($out['groups'])->firstWhere('buyer', 'GA DEMO BUYER');
+        $this->assertSame([1, 14_000_000, 0, 100.0, 1, 60.0, 0.0, 1, 20.0],
+            [$gaRow['vehicle_count'], $gaRow['receivable_total_krw'], $gaRow['unpaid_now_krw'], $gaRow['paid_pct_now'], $gaRow['shipped_count'], $gaRow['avg_paid_pct_at_shipping'], $gaRow['full_paid_before_shipping_pct'], $gaRow['full_paid_count'], $gaRow['avg_days_to_full_paid']]);
+        $naRow = collect($out['groups'])->firstWhere('buyer', 'NA SECRET BUYER');
+        $this->assertSame([28_000_000, 0.0, 0, null], [$naRow['unpaid_now_krw'], $naRow['paid_pct_now'], $naRow['shipped_count'], $naRow['avg_paid_pct_at_shipping']]);
+        $this->assertSame(array_sum(array_column($out['groups'], 'receivable_total_krw')), $out['total']['receivable_total_krw']);
+        $this->assertCount(2, $out['vehicles']);   // 대수가 적으면 차량 줄도 같이
+        $json = json_encode($out, JSON_UNESCAPED_UNICODE);
+        foreach (['9001011234567', '01012345678', 'margin', '_shipped'] as $never) {
+            $this->assertStringNotContainsString($never, $json);
+        }
+
+        // 기간을 말한 경우 · 상한 · 거르기 · 묶는 기준
+        $this->assertStringContainsString('지난 1개월', $q->analyze($this->finance, ['months' => 1])['period_note']);
+        $this->assertSame(now()->startOfMonth()->subMonths(6)->toDateString(), substr($q->analyze($this->finance, ['months' => 99])['period'], 0, 10));
+        $this->assertStringContainsString('6개월까지만', $q->analyze($this->finance, ['from' => '2025-01-01', 'to' => '2026-12-31'])['period_note']);
+        $this->assertSame(1, $q->analyze($this->finance, ['buyer' => 'SECRET'])['total']['vehicle_count']);
+        $byMonth = $q->analyze($this->finance, ['group_by' => 'month', 'then_by' => 'buyer']);
+        $this->assertSame(2, $byMonth['group_count']);
+        $this->assertSame(substr($d(25), 0, 7), $byMonth['groups'][0]['month']);
+
+        // 🛒 매입 쪽 — 매입일로 자르면 아직 안 판 차도 들어오고, 구입처로 묶을 수 있다
+        Vehicle::query()->update(['purchase_date' => $d(40), 'purchase_from' => '가상구입처 A']);
+        Vehicle::create(['vehicle_number' => '가상66바6666', 'sales_channel' => 'export', 'currency' => 'USD', 'exchange_rate' => 1400, 'dhl_request' => false,
+            'salesman_id' => $this->ga->id, 'purchase_date' => $d(10), 'purchase_price' => 7_000_000, 'purchase_from' => '가상구입처 B']);
+        $bought = $q->analyze($this->finance, ['date_basis' => 'purchase_date', 'group_by' => 'purchase_from']);
+        $this->assertSame([3, 17_000_000, 1, 15.0], [$bought['total']['vehicle_count'], $bought['total']['purchase_total_krw'], $bought['total']['unsold_count'], $bought['total']['avg_days_purchase_to_sale']]);
+        $this->assertEqualsCanonicalizing(['가상구입처 A', '가상구입처 B'], array_column($bought['groups'], 'purchase_from'));
+        $this->assertSame(2, $q->analyze($this->finance)['total']['vehicle_count']);   // 판매일 기준에는 안 판 차가 없다
+
+        // 담당 범위 — 관리는 담당 영업의 차만, 범위가 빈 계정은 0
+        $mine = $q->analyze($this->manager);
+        $this->assertSame(1, $mine['total']['vehicle_count']);
+        $this->assertStringNotContainsString('NA SECRET BUYER', json_encode($mine, JSON_UNESCAPED_UNICODE));
+        $this->assertSame(0, $q->analyze($teamless)['total']['vehicle_count']);
+        ErpServer::actingAs($this->manager)->tool(SalesPaymentAnalysisTool::class)->assertOk()->assertSee('GA DEMO BUYER')->assertSee('기간을 말하지 않아')->assertDontSee('NA SECRET BUYER');
+
+        // 실제 주소(읽기 전용 강제)
+        $this->pilot($this->finance);
+        Passport::actingAs($this->finance, [], 'api');
+        $this->postJson('/mcp/erp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => 'sales_payment_analysis', 'arguments' => ['group_by' => 'country', 'question' => '국가별 입금률']]])->assertOk();
+        $this->assertSame('ok', DB::table('ai_connector_calls')->where('tool', 'sales_payment_analysis')->value('status'));
+    }
+
+    /** 🧾 내수직원 월정산 구성 — 볼 사람으로 지정된 사람 + 최고관리자 이상(jin 12-04). 사람별 금액은 없다. */
+    public function test_domestic_payout_composition_is_for_designated_viewers_and_admins(): void
+    {
+        $admin = User::factory()->create(['permission' => 'admin', 'role' => '관리', 'email_verified_at' => now()]);
+        $bizManager = User::factory()->create(['permission' => 'manager', 'role' => '관리', 'email_verified_at' => now()]);
+        $q = new FinanceQueries;
+        foreach ([['2026-10', 'approved', 3_000_000], ['2026-11', 'pending', 3_300_000]] as [$month, $status, $total]) {
+            SettlementPayoutBatch::create(['month' => $month, 'kind' => 'domestic', 'status' => $status, 'submitter_id' => $admin->id, 'submitter_rank' => 2, 'current_level' => 3,
+                'total_payout' => $total, 'settlement_count' => 0, 'submitted_at' => now(),
+                'breakdown_snapshot' => $status === 'approved' ? ['month' => $month, 'people' => [['name' => '가상내수 라', 'payout' => 1_000_000], ['name' => '가상내수 마', 'payout' => 2_000_000]], 'totals' => []] : null]);
+        }
+        $out = $q->domesticComposition($admin);
+        $this->assertSame(['2026-11', '2026-10'], array_column($out['months'], 'month'));
+        $this->assertSame([3_000_000, 2, '승인 완료'], [$out['months'][1]['payout_total_krw'], $out['months'][1]['headcount'], $out['months'][1]['status']]);
+        $this->assertStringNotContainsString('가상내수', json_encode($out, JSON_UNESCAPED_UNICODE));
+
+        // 지정되지 않은 업무관리자 · 재무는 못 본다 → 지정하면 본다
+        foreach ([$bizManager, $this->finance] as $u) {
+            $this->assertStringContainsString('권한', $q->domesticComposition($u)['error']);
+            ErpServer::actingAs($u)->tool(DomesticPayoutCompositionTool::class)->assertDontSee('3300000');
+        }
+        Setting::query()->updateOrCreate(['key' => 'domestic_payout_viewers'], ['value' => json_encode([$bizManager->id]), 'type' => 'string']);
+        $this->assertArrayNotHasKey('error', $q->domesticComposition($bizManager->fresh()));
+        ErpServer::actingAs($admin)->tool(DomesticPayoutCompositionTool::class)->assertOk()->assertSee('3300000')->assertSee('E8E5F5');
+    }
+
+    /** 💴 사람별 급여 · 월정산 실지급 — 화면에서 그 사람의 급여 칸을 볼 수 있는 사람에게만 붙는다(jin 12-04). */
+    public function test_per_person_payroll_only_for_those_who_can_see_that_payroll(): void
+    {
+        $admin = User::factory()->create(['permission' => 'admin', 'role' => '관리', 'email_verified_at' => now()]);
+        $this->ga->update(['type' => 'employee']);
+        $prev = now()->startOfMonth()->subMonth()->format('Y-m');
+        $vehicleId = Vehicle::where('vehicle_number', '가상11가1111')->value('id');
+        Settlement::create(['vehicle_id' => $vehicleId, 'salesman_id' => $this->ga->id, 'settlement_type' => 'per_unit', 'per_unit_amount' => 100000, 'settlement_status' => 'pending', 'attributed_month' => $prev.'-01']);
+        SettlementPayoutBatch::create(['month' => $prev, 'kind' => 'month', 'status' => 'approved', 'submitter_id' => $admin->id, 'submitter_rank' => 2, 'current_level' => 3, 'total_payout' => 100_000, 'settlement_count' => 1,
+            'breakdown_snapshot' => ['month' => $prev, 'totals' => [], 'people' => [
+                ['salesman_id' => $this->ga->id, 'name' => '가상담당 가', 'type' => 'employee', 'type_label' => '사내직원', 'payroll' => 2_000_000, 'payout' => 2_100_000],
+                ['salesman_id' => $this->na->id, 'name' => '가상담당 나', 'type' => 'freelance', 'type_label' => '프리랜서', 'payroll' => null, 'payout' => 555_000],
+            ]]]);
+        $q = new StatsQueries;
+
+        $out = $q->settlementsBySalesman($admin, 2);
+        $this->assertTrue($out['payroll_included']);
+        $ga = collect($out['rows'])->firstWhere('salesman', '가상담당 가');
+        $this->assertSame([$prev, 1, 2_000_000, 2_100_000], [$ga['month'], $ga['settlement_count'], $ga['payroll_krw'], $ga['monthly_paid_total_krw']]);
+        $na = collect($out['rows'])->firstWhere('salesman', '가상담당 나');   // 정산은 없지만 월정산 카드에 실린 사람
+        $this->assertSame([0, null, 555_000], [$na['settlement_count'], $na['payroll_krw'], $na['monthly_paid_total_krw']]);
+        $this->assertSame(1, $out['totals_by_month'][0]['people']);   // 정산 인원에는 정산이 있는 사람만
+        $this->assertArrayNotHasKey('_id', $ga);
+
+        // 사내직원 급여 칸을 볼 수 없게 되면 — 그 사람의 급여 · 실지급은 빠지고 정산 실지급만 남는다
+        Setting::updateOrCreate(['key' => 'payroll_viewers'], ['value' => json_encode(['employee' => [$this->finance->id]]), 'type' => 'string']);
+        $limited = $q->settlementsBySalesman($admin->fresh(), 2);
+        $gaLimited = collect($limited['rows'])->firstWhere('salesman', '가상담당 가');
+        $this->assertArrayNotHasKey('payroll_krw', $gaLimited);
+        $this->assertStringNotContainsString('2000000', json_encode($limited));
+        $this->assertStringNotContainsString('2100000', json_encode($limited));
+        // 월정산 화면을 못 보는 사람(재무 · 저장 전 기본) — 정산 실지급만
+        $this->assertFalse($q->settlementsBySalesman($this->finance, 2)['payroll_included']);
+    }
+
+    /** 📅 그날의 숫자 기록 — 같은 날 다시 적으면 덮어쓴다 · 화면과 같은 함수의 값 · 전체 범위를 보는 계정만(미수는 채권관리를 보는 사람만). */
+    public function test_daily_stat_snapshots_and_history_trend(): void
+    {
+        $clearance = User::factory()->create(['permission' => 'user', 'role' => '수출통관', 'email_verified_at' => now()]);
+        $this->travelTo(now()->subDays(40));
+        $this->artisan('stats:snapshot-daily')->assertSuccessful();
+        $this->travelBack();
+        $this->artisan('stats:snapshot-daily')->assertSuccessful();
+        $count = DailyStatSnapshot::count();
+        $this->artisan('stats:snapshot-daily')->assertSuccessful();
+        $this->assertSame($count, DailyStatSnapshot::count());   // 같은 날은 덮어쓴다
+        $today = now()->toDateString();
+        $this->assertSame(Vehicle::query()->awaitingPurchasePayment()->count(), (int) DailyStatSnapshot::where('snapshot_date', $today)->where('metric', 'awaiting_purchase_count')->value('value'));
+        $this->assertSame((int) Vehicle::query()->action('sale_unpaid')->sum('sale_unpaid_amount_krw_cache'), (int) DailyStatSnapshot::where('snapshot_date', $today)->where('metric', 'receivable_krw')->value('value'));
+        $this->assertSame(2, (int) DailyStatSnapshot::where('snapshot_date', $today)->where('metric', 'like', 'progress:%')->sum('value'));
+
+        $q = new StatsQueries;
+        $stock = $q->history($this->finance);
+        $this->assertStringContainsString('기간을 말하지 않아', $stock['period_note']);
+        $this->assertSame(now()->subDays(40)->toDateString(), $stock['recorded_since']);
+        $this->assertSame([now()->subDays(40)->toDateString(), $today], array_column($stock['rows'], 'date'));
+        $this->assertSame(2, $stock['rows'][1]['awaiting_purchase_count']);
+        $this->assertSame([$today], array_column($q->history($this->finance, 'stock', 1)['rows'], 'date'));
+        $this->assertSame(2, array_sum(array_diff_key($q->history($this->finance, 'progress')['rows'][1], ['date' => 1])));
+        $this->assertSame(28_000_000 + 14_000_000, $q->history($this->finance, 'receivable')['rows'][1]['receivable_krw']);
+
+        // 수출통관 — 전체 범위라 재고 · 진행 단계는 보지만 미수는 못 본다. 관리(담당 범위가 있음)는 회사 전체 숫자를 못 본다
+        $this->assertArrayNotHasKey('error', $q->history($clearance, 'progress'));
+        $this->assertStringContainsString('권한', $q->history($clearance, 'receivable')['error']);
+        $this->assertStringContainsString('권한', $q->history($this->manager)['error']);
+        ErpServer::actingAs($this->manager)->tool(HistoryTrendTool::class)->assertDontSee('awaiting_purchase_count');
+
+        $this->pilot($this->finance);
+        Passport::actingAs($this->finance, [], 'api');
+        $this->postJson('/mcp/erp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => 'history_trend', 'arguments' => ['topic' => 'stock', 'question' => '한 달 전 재고 몇 대였어?']]])->assertOk();
+        $this->assertSame('ok', DB::table('ai_connector_calls')->where('tool', 'history_trend')->value('status'));
+    }
+
+    /**
+     * 🚦 부하 보호(2026-12-05) — 무거운 도구는 사람당 분당 6회 · 회사 전체 동시 3개, 넘으면 도구를 돌리지 않고 「잠시 뒤 다시」.
+     * 커넥터 전체는 사람당 분당 30회 · 연결 등록은 IP 당 분당 10회 · 조회 기록은 180일 보관.
+     */
+    public function test_heavy_tools_are_rate_limited_and_capped_in_concurrency(): void
+    {
+        $this->pilot($this->finance);
+        Passport::actingAs($this->finance, [], 'api');
+        $call = fn (string $tool) => $this->postJson('/mcp/erp', ['jsonrpc' => '2.0', 'id' => 9, 'method' => 'tools/call', 'params' => ['name' => $tool, 'arguments' => []]]);
+
+        // 동시 실행 — 슬롯 3개가 다 차 있으면 도구를 돌리지 않는다
+        $held = [];
+        for ($i = 0; $i < AiConnectorRequest::HEAVY_CONCURRENT; $i++) {
+            $held[] = tap(Cache::lock('ai-heavy-slot-'.$i, 30))->get();
+        }
+        $busy = $call('sales_payment_analysis')->assertOk()->json();
+        $this->assertTrue($busy['result']['isError']);
+        $this->assertSame(9, $busy['id']);
+        $this->assertStringContainsString('잠시 제한', $busy['result']['content'][0]['text']);
+        $row = DB::table('ai_connector_calls')->where('tool', 'sales_payment_analysis')->orderByDesc('id')->first();
+        $this->assertSame('error', $row->status);
+        $this->assertStringContainsString('호출 제한', $row->result_summary);
+        $this->assertFalse(ViewerGuard::$forceReadOnly);
+        $call('stock_status')->assertOk()->assertJsonPath('result.isError', false);   // 가벼운 도구는 슬롯과 무관
+        array_map(fn ($l) => $l->release(), $held);
+
+        // 풀리면 돌고, 끝나면 슬롯을 돌려준다
+        $call('sales_payment_analysis')->assertOk()->assertJsonPath('result.isError', false);
+        $free = Cache::lock('ai-heavy-slot-0', 5);
+        $this->assertTrue($free->get());
+        $free->release();
+
+        // 사람당 분당 6회 — 위에서 2번 썼다(슬롯이 없어 못 돈 것도 센다). 4번 더 되고 그다음은 막힌다
+        for ($i = 0; $i < AiConnectorRequest::HEAVY_PER_MINUTE - 2; $i++) {
+            $call('settlement_status')->assertOk();
+        }
+        $limited = $call('payout_composition')->assertOk()->json();
+        $this->assertTrue($limited['result']['isError']);
+        $this->assertStringContainsString('1분에 6번', $limited['result']['content'][0]['text']);
+
+        // 커넥터 전체 — 사람당 분당 30회(위에서 8번 불렀다)
+        for ($i = 0; $i < 22; $i++) {
+            $call('my_account')->assertOk();
+        }
+        $call('my_account')->assertStatus(429);
+
+        // 연결 등록 주소 — IP 당 분당 10회
+        $register = collect(Route::getRoutes()->getRoutes())->first(fn ($r) => $r->uri() === 'oauth/register');
+        $this->assertContains('throttle:ai-register', $register->gatherMiddleware());
+
+        // 조회 기록 보관 180일
+        DB::table('ai_connector_calls')->insert(['user_id' => $this->finance->id, 'method' => 'tools/call', 'tool' => 'my_account', 'created_at' => now()->subDays(AiConnectorCall::KEEP_DAYS + 1)]);
+        $before = DB::table('ai_connector_calls')->count();
+        $this->artisan('model:prune', ['--model' => [AiConnectorCall::class]])->assertSuccessful();
+        $this->assertSame($before - 1, DB::table('ai_connector_calls')->count());
+    }
+
     /** 🪪 「나 누구로 연결돼 있어?」 — 계정 · 권한 · 범위 · 볼 수 있는 것. 전화번호는 안 나간다. 허용 화면에도 계정이 크게 보인다. */
     public function test_my_account_tool_and_consent_screen_show_which_account_is_bound(): void
     {
@@ -623,7 +932,15 @@ class AiConnectorTest extends TestCase
         $this->assertSame((int) $s->fresh()->actual_payout, $settle['payout_krw_total']);
         $this->assertSame(1, $settle['by_status'][0]['count']);
         $this->assertSame(0, $q->settlements($this->finance, now()->subMonths(3)->format('Y-m'))['count_total']);
-        $this->assertStringNotContainsString('가상담당', json_encode($settle, JSON_UNESCAPED_UNICODE));   // 사람별 금액은 싣지 않는다
+        $this->assertStringNotContainsString('가상담당', json_encode($settle, JSON_UNESCAPED_UNICODE));   // 회차 합계 도구에는 사람이 없다
+        // 👤 담당자별 정산 — 정산 처리 화면을 보는 사람에게만, 정산 실지급까지(급여 · 마진 없음)
+        $byPerson = $q->settlementsBySalesman($this->finance, 2);
+        $this->assertSame($thisMonth, $byPerson['latest_cycle']);
+        $this->assertSame([['month' => $thisMonth, 'salesman' => '가상담당 가', 'type' => '프리랜서', 'settlement_count' => 1, 'payout_krw' => (int) $s->fresh()->actual_payout, 'paid_count' => 0, 'held_by_unpaid_count' => 0]], $byPerson['rows']);
+        $this->assertSame(1, $byPerson['totals_by_month'][0]['people']);
+        $this->assertSame([], $q->settlementsBySalesman($this->finance, 2, '없는사람')['rows']);
+        $this->assertStringNotContainsString('margin', json_encode($byPerson));
+        $this->assertStringContainsString('권한', $q->settlementsBySalesman($clearance)['error']);
         $this->assertStringContainsString('권한', $q->settlements($clearance)['error']);
         Setting::updateOrCreate(['key' => 'settlement_viewers'], ['value' => json_encode([$admin->id]), 'type' => 'string']);   // 지정에서 빠지면 재무도 못 본다
         $this->assertStringContainsString('권한', $q->settlements($this->finance->fresh())['error']);
@@ -659,7 +976,7 @@ class AiConnectorTest extends TestCase
         // ── 실제 주소(읽기 전용 강제)로 8개 전부 — 쓰기를 시도하는 계산이 섞여 있으면 여기서 오류로 적힌다 ──
         $this->pilot($admin, $bizManager);
         Passport::actingAs($admin, [], 'api');
-        $tools = ['settlement_status', 'sales_weekly', 'shipping_schedule', 'stock_status', 'progress_distribution', 'sales_by_buyer', 'purchase_monthly', 'sales_by_destination'];
+        $tools = ['settlement_status', 'settlement_by_salesman', 'sales_weekly', 'shipping_schedule', 'stock_status', 'progress_distribution', 'sales_by_buyer', 'purchase_monthly', 'sales_by_destination'];
         foreach ($tools as $tool) {
             $this->postJson('/mcp/erp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $tool, 'arguments' => ['question' => '통계 알려 줘']]])->assertOk();
             $row = DB::table('ai_connector_calls')->where('tool', $tool)->first();
@@ -668,7 +985,7 @@ class AiConnectorTest extends TestCase
             $this->assertArrayHasKey($tool, CallLog::TOOL_LABELS);
         }
         // 개인 식별 · 금융 정보는 통계 도구에도 없다
-        foreach (['SettlementStatus', 'SalesWeekly', 'ShippingSchedule', 'StockStatus', 'ProgressDistribution', 'SalesByBuyer', 'PurchaseMonthly', 'SalesByDestination'] as $cls) {
+        foreach (['SettlementStatus', 'SettlementBySalesman', 'SalesWeekly', 'ShippingSchedule', 'StockStatus', 'ProgressDistribution', 'SalesByBuyer', 'PurchaseMonthly', 'SalesByDestination'] as $cls) {
             ErpServer::actingAs($admin)->tool('App\\Mcp\\Tools\\'.$cls.'Tool')->assertOk()
                 ->assertDontSee('9001011234567')->assertDontSee('01012345678')->assertDontSee('rrn')->assertDontSee('phone')->assertDontSee('margin')->assertDontSee('company_net');
         }

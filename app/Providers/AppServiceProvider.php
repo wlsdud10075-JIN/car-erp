@@ -113,6 +113,11 @@ class AppServiceProvider extends ServiceProvider
         // 다중차량(showMulti)은 1요청=최대 30대라 분당 횟수를 더 낮게 잡아 대량열람 억제.
         RateLimiter::for('vehicle-docs', fn ($request) => Limit::perMinute(30)->by($request->user()?->id ?: $request->ip()));
         RateLimiter::for('bank-merge', fn ($request) => Limit::perMinute(240)->by($request->user()?->id ?: $request->ip()));
+        // 🤖 AI 커넥터(2026-12-05 부하 조사) — 사람당 분당 30회(구: 그룹 전체 240). AI 가 도구를 연달아 부르는 것을 사람 단위로 묶는다.
+        //    무거운 도구의 분당 횟수 · 동시 실행 수는 미들웨어(`AiConnectorRequest`)가 도구 이름으로 따로 센다.
+        RateLimiter::for('ai-connector', fn ($request) => Limit::perMinute(30)->by('ai:'.($request->user()?->id ?: $request->ip())));
+        // 연결 등록(/oauth/register)은 로그인 없이 열려 있다 — IP 당 분당 10회.
+        RateLimiter::for('ai-register', fn ($request) => Limit::perMinute(10)->by('ai-reg:'.$request->ip()));
         RateLimiter::for('vehicle-docs-multi', fn ($request) => Limit::perMinute(10)->by($request->user()?->id ?: $request->ip()));
 
         // 정기 작업 실패 → 시스템관리자 텔레그램 (jin 2026-09-11, 3단계).

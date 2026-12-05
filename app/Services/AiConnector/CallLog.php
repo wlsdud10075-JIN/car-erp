@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Schema;
  * 🤖 AI 조회 기록의 판정 · 「답 못 한 질문」 묶음 — 단일 출처 (jin 2026-12-04 «답변이 잘 되었는지 볼 수 있게 … 도구를 넣어야 하는 사항이 생기면 컨트롤센터에서 캐치»).
  *
  * ⚠️ ERP 는 AI 가 사용자에게 쓴 답 글을 볼 수 없다. 여기서 「답이 됐나」는 **ERP 가 돌려준 결과**로 본다:
- *   ok(자료를 돌려줌) · empty(0건) · denied(권한 없음) · error(오류 · 잘못된 인자) · gap(AI 가 「이 플러그인으로는 답할 수 없다」고 신고 — `report_unanswered`).
+ *   ok(자료를 돌려줌 — 🔎 「AI 가 답했다」가 아니다. 받은 자료로 답을 못 한 경우도 ok 다. 화면 라벨도 「자료 돌려줌」, jin 2026-12-04 실례) · empty(0건) · denied(권한 없음) · error(오류 · 잘못된 인자) · gap(AI 가 「이 플러그인으로는 답할 수 없다」고 신고 — `report_unanswered`).
  * 「답 못 한 질문」 = ①gap 신고 ②같은 사람이 짧은 시간에 가이드 찾기만 연달아 부른 묶음(답을 못 찾아 헤맨 모양 — 12-04 실례: 월별 매출을 물었는데 도구가 없어 7번 연속).
  * 🚫 결과 데이터(금액 · 이름)는 기록에 남기지 않는다 — 요약은 도구별로 정한 것만(가이드 = 찾은 제목, 그 밖 = 건수, 거절 = 우리가 쓴 사유 문구).
  */
@@ -24,10 +24,11 @@ class CallLog
         'sales_monthly' => '월별 판매 통계', 'report_unanswered' => '답 못 함 신고',
         'settlement_status' => '정산 현황', 'sales_weekly' => '주간 실적', 'shipping_schedule' => '선적 일정', 'stock_status' => '재고 현황',
         'progress_distribution' => '진행 단계 분포', 'sales_by_buyer' => '바이어별 판매', 'purchase_monthly' => '월별 매입 통계', 'sales_by_destination' => '국가 · 도착항별 판매',
-        'alimtalk_guide' => '알림톡 구성 안내',
+        'alimtalk_guide' => '알림톡 구성 안내', 'payout_composition' => '월정산 송금 구성', 'settlement_by_salesman' => '담당자별 정산',
+        'sales_payment_analysis' => '판매 · 입금 분석표', 'domestic_payout_composition' => '내수직원 월정산 구성', 'history_trend' => '과거 시점 값 · 추이',
     ];
 
-    public const STATUS_LABELS = ['ok' => '답함', 'empty' => '빈 결과', 'denied' => '권한 없음', 'error' => '오류', 'gap' => '답 못 함'];
+    public const STATUS_LABELS = ['ok' => '자료 돌려줌', 'empty' => '빈 결과', 'denied' => '권한 없음', 'error' => '오류', 'gap' => '답 못 함'];
 
     /** 도구별 「건수」가 들어 있는 키 — 값이 배열이면 개수, 숫자면 그 값. 표에 없는 도구는 건수를 세지 않는다. */
     public const COUNT_KEYS = [

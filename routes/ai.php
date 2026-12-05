@@ -20,7 +20,9 @@ Route::middleware([EnsureAiConnectorEnabled::class, 'throttle:240,1'])->group(fu
 
     // OAuth 안내(.well-known) · 클라이언트 등록(/oauth/register)
     Mcp::oauthRoutes();
+    // 연결 등록은 로그인 없이 열린 주소다 — IP 당 분당 10회(이름 찾기는 라우트 등록이 끝나야 되므로 주소로 찾는다)
+    collect(Route::getRoutes()->getRoutes())->first(fn ($r) => $r->uri() === 'oauth/register')?->middleware('throttle:ai-register');
 
     // 커넥터 본체
-    Mcp::web('/mcp/erp', ErpServer::class)->middleware(['auth:api', AiConnectorRequest::class]);
+    Mcp::web('/mcp/erp', ErpServer::class)->middleware(['auth:api', 'throttle:ai-connector', AiConnectorRequest::class]);   // 사람당 분당 30회
 });

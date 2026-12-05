@@ -24,6 +24,8 @@ class OpsRoutines
         '공휴일 수집' => ['when' => '매일 04:10', 'commands' => ['holidays:sync']],
         '예약 작업 기록 정리(90일)' => ['when' => '매일 04:50', 'commands' => ['model:prune'], 'kinds' => ['erp', 'board']],
         '캐시 재계산(미수·위험도·진행상태)' => ['when' => '매일 05:00', 'commands' => ['vehicles:rebuild-caches']],
+        'AI 커넥터 토큰 정리' => ['when' => '매주 일 04:40', 'commands' => ['passport:purge']],
+        '그날의 숫자 기록(재고·미수·진행 단계)' => ['when' => '매일 05:30', 'commands' => ['stats:snapshot-daily']],
         '할일 알람 스캔' => ['when' => '매일 06:00', 'commands' => ['alarms:scan']],
         '시스템 점검(아침 요약 텔레그램)' => ['when' => '매일 08:00', 'commands' => ['system:health-check']],
         '알림톡 정기 발송 9종(평일)' => ['when' => '평일 09:00~11:30 나눠서 · 각 +10분 따라잡기', 'commands' => ['alimtalk:pickup', 'alimtalk:deregistration', 'alimtalk:purchase-unpaid', 'alimtalk:sale-unpaid', 'alimtalk:eta-balance', 'alimtalk:shipping-due', 'alimtalk:deposit-cash', 'alimtalk:daily-summary', 'alimtalk:receivable-status']],

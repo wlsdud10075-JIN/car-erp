@@ -2,6 +2,8 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\MassPrunable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -11,6 +13,16 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class AiConnectorCall extends Model
 {
+    use MassPrunable;
+
+    /** 조회 기록 보관 기한(일) — 넘은 줄은 매일 04:50 `model:prune` 이 지운다(2026-12-05). */
+    public const KEEP_DAYS = 180;
+
+    public function prunable(): Builder
+    {
+        return static::query()->where('created_at', '<', now()->subDays(self::KEEP_DAYS));
+    }
+
     public const UPDATED_AT = null;
 
     protected $guarded = [];

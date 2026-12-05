@@ -13,7 +13,10 @@ use App\Models\User;
 use App\Models\Vehicle;
 use App\Services\Dashboard\MonthlySalesStats;
 use App\Services\Dashboard\WorkDashboardData;
+use App\Services\Payout\BatchPayoutBreakdown;
+use App\Services\Stats\DailyStats;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * 🤖 AI 커넥터 — 통계 도구 8개 (jin 2026-12-04 «원래 우리 역할대로 배정 … 6 · 7 · 8 은 업무관리자 이상»).
@@ -51,6 +54,23 @@ class StatsQueries
     public function canSeeSalesBreakdown(User $u): bool
     {
         return $u->canAccessAdmin();
+    }
+
+    /**
+     * ⚡ 정산 계산용 eager load — 차량의 **큰 글자 칸만 빼고** 읽는다(2026-12-05 부하 조사: NICE 원본 · 메모 칸이 한 줄에 수십 KB 라 한 달 500건이면 수십 MB).
+     * 「쓰는 칸만」 고르지 않는 이유 = 정산 accessor 가 차량 칸을 수십 개 쓰고, 하나라도 빠지면 오류 없이 금액이 달라진다. 빼는 쪽이 안전하다.
+     *
+     * @return list<string>
+     */
+    private function settlementLoads(): array
+    {
+        static $cols = null;
+        $cols ??= implode(',', array_values(array_diff(Schema::getColumnListing('vehicles'), [
+            'nice_raw', 'nice_reg_owner_addr', 'memo', 'memo_purchase', 'memo_sale', 'memo_clearance', 'memo_shipping', 'memo_bl',
+            'purchase_bank_memo', 'purchase_remittance_memo', 'dhl_recipient_address', 'dhl_sender_address',
+        ])));
+
+        return ['vehicle:'.$cols, 'vehicle.finalPayments', 'vehicle.receivableHistories', 'salesman'];
     }
 
     private function scopeNote(User $u): string
@@ -120,7 +140,7 @@ class StatsQueries
             default => '월정산 제출 전',
         };
         // 실지급액은 저장된 칸이 아니라 정산마다 계산하는 값이다 → 한 달치만 불러 더한다(화면과 같은 eager load).
-        $rows = Settlement::query()->attributedMonth($ym)->with(['vehicle.finalPayments', 'vehicle.receivableHistories', 'salesman'])->get();
+        $rows = Settlement::query()->attributedMonth($ym)->with($this->settlementLoads())->get();
         $groups = ['before_confirm' => ['확정 전(대기 · 계산 중)', ['pending', 'calculating']], 'confirmed' => ['확정(지급 전)', ['confirmed']], 'paid' => ['지급 완료', ['paid']]];
         $byStatus = [];
         foreach ($groups as $key => [$label, $statuses]) {
@@ -156,7 +176,158 @@ class StatsQueries
                 'note' => '귀속월과 무관하게 지금 쌓여 있는 건수입니다(업무 대시보드 재무 뷰의 정산 진행줄과 같음). held_by_unpaid = 확정됐지만 차량 미수가 남아 월정산에서 빠지는 것.',
             ],
             'excel' => ExcelSpec::sheet('정산현황', '정산현황', 'by_status', [['status', '상태', 'text'], ['count', '건수', 'num'], ['payout_krw', '실지급액 합(원)', 'num']]),
-            'caveats' => ['사람별 지급액 · 마진 · 회사이익은 이 도구에 없습니다 — ERP 정산 처리 · 월정산 화면에서 확인하세요.'],
+            'caveats' => ['담당자별 금액은 settlement_by_salesman, 급여 포함 송금 구성과 회사 순이익은 payout_composition 도구에 있습니다. 마진은 싣지 않습니다.'],
+        ];
+    }
+
+    /**
+     * 👤 담당자별 정산 실지급 — 최근 N 회차를 긴 표(달 × 담당자)로 (jin 2026-12-04 «사람별 정산 실지급까지, 정산 처리 화면을 보는 사람에게만 · 급여는 계속 뺀다»).
+     * 정산 처리 화면의 담당자별 카드와 같은 숫자다(그 달 귀속 정산의 `actual_payout` 합). 🚫 급여 · 월정산 조정 · 마진은 싣지 않는다.
+     */
+    public function settlementsBySalesman(User $u, int $months = 3, ?string $name = null): array
+    {
+        if (! $this->canSeeSettlements($u)) {
+            return ['error' => '담당자별 정산을 볼 권한이 없습니다(ERP 「정산 처리」 화면을 볼 수 있는 사람만 봅니다).'];
+        }
+        $months = max(1, min(6, $months));
+        $name = trim((string) $name);
+        [$latest] = $this->settlementCycle(null, null);
+        $typeLabels = ['freelance' => '프리랜서', 'employee' => '사내직원'];
+        $rows = [];
+        for ($i = 0; $i < $months; $i++) {
+            $ym = CarbonImmutable::parse($latest.'-01')->subMonths($i)->format('Y-m');
+            $set = Settlement::query()->attributedMonth($ym)->with($this->settlementLoads())->get();
+            foreach ($set->groupBy('salesman_id') as $group) {
+                $sm = $group->first()->salesman;
+                $who = (string) ($sm?->name ?? '(담당자 없음)');
+                if ($name !== '' && ! str_contains($who, $name)) {
+                    continue;
+                }
+                $rows[] = [
+                    '_id' => (int) $sm?->id,
+                    'month' => $ym, 'salesman' => $who, 'type' => $typeLabels[$sm?->type] ?? (string) ($sm?->type ?? '-'),
+                    'settlement_count' => $group->count(),
+                    'payout_krw' => (int) $group->sum(fn (Settlement $s) => (int) $s->actual_payout),
+                    'paid_count' => $group->where('settlement_status', 'paid')->count(),
+                    'held_by_unpaid_count' => $group->filter(fn (Settlement $s) => $s->isPayoutHeldByUnpaid())->count(),
+                ];
+            }
+        }
+        $withPayroll = $this->attachPayroll($u, $rows, $name);
+        usort($rows, fn ($a, $b) => [$b['month'], $b['payout_krw']] <=> [$a['month'], $a['payout_krw']]);
+        $perMonth = [];
+        foreach ($rows as $r) {
+            if ($r['settlement_count'] === 0) {
+                continue;   // 급여만 있는 사람(검차 · 직원)은 정산 인원에 세지 않는다
+            }
+            $perMonth[$r['month']] ??= ['month' => $r['month'], 'people' => 0, 'settlement_count' => 0, 'payout_krw' => 0];
+            $perMonth[$r['month']]['people']++;
+            $perMonth[$r['month']]['settlement_count'] += $r['settlement_count'];
+            $perMonth[$r['month']]['payout_krw'] += $r['payout_krw'];
+        }
+
+        return [
+            'months_covered' => $months,
+            'latest_cycle' => $latest,
+            'filter' => $name === '' ? null : $name,
+            'basis' => '귀속월(완납한 달)별 · 담당자별 정산 건수와 실지급액 합입니다(정산 처리 화면의 담당자별 카드와 같은 숫자 — 확정 전 정산도 들어 있어 값이 바뀔 수 있습니다). 정산은 귀속월 다음 달 10일 무렵 지급됩니다. 급여 · 월정산 조정(이월 · 인센티브)은 포함하지 않습니다 — 실제 통장에 간 금액과 다를 수 있습니다. held_by_unpaid = 차량 미수가 남아 월정산에서 빠지는 건.',
+            'rows' => $rows,
+            'payroll_included' => $withPayroll,
+            'payroll_basis' => $withPayroll ? 'payroll_krw = 그 달 급여 지급합계(사내직원은 「판매수당」 줄을 뺀 값 — 정산금과 같은 돈이라서), monthly_paid_total_krw = 월정산 카드의 그 사람 실지급액(급여 + 정산금 + 조정 · 인센티브 + 헤이맨 정산금 − 퇴직연금 전환). 그 달 월정산(결재 중 = 지금 값 · 승인 = 고정값)에 실린 사람만 값이 있고, 급여 칸을 볼 수 있는 사람의 것만 나옵니다. 정산이 없는 사람(검차 · 직원)은 settlement_count 0 으로 실립니다.' : null,
+            'totals_by_month' => array_values($perMonth),
+            'how_to_compare' => '한 사람의 추이는 그 사람 줄을 달 순서로, 사람 간 비교는 같은 달 줄끼리 놓고 증감 · 증감률을 직접 계산해 표로 보여 주세요. 인원 비교는 totals_by_month 의 people 과 type 별 줄 수로 답하세요.',
+            'excel' => ExcelSpec::sheet('담당자별정산', '담당자별정산', 'rows', [['month', '귀속월', 'text'], ['salesman', '담당자', 'text'], ['type', '유형', 'text'],
+                ['settlement_count', '정산 건수', 'num'], ['payout_krw', '정산 실지급액 합(원)', 'num'], ['paid_count', '지급 완료 건수', 'num'], ['held_by_unpaid_count', '미수 보류 건수', 'num'],
+                ...($withPayroll ? [['payroll_krw', '급여(원)', 'num'], ['monthly_paid_total_krw', '월정산 실지급(원)', 'num']] : [])]),
+            'caveats' => ['개인별 금액입니다 — 필요한 범위에서만 다루세요. 마진 · 회사이익은 이 도구에 없습니다.'.($withPayroll ? '' : ' 급여는 급여 칸을 볼 수 있는 사람에게만 나옵니다.')],
+        ];
+    }
+
+    /**
+     * 💴 사람별 급여 · 월정산 실지급을 붙인다 — **화면에서 그 사람의 급여 칸을 볼 수 있는 사람에게만**(`canSeeStaffPayout` + `canSeePayrollOf`, jin 2026-12-04 «권장대로»).
+     * 값 = 그 달 월정산 카드의 사람 줄(승인 = 박제 · 결재 중 = 지금 값). 박제가 없는 옛 승인 배치는 건너뛴다(읽기 전용이라 여기서 박제하지 않는다).
+     *
+     * @param  list<array<string, mixed>>  $rows
+     */
+    private function attachPayroll(User $u, array &$rows, string $name): bool
+    {
+        $any = false;
+        if ($u->canSeeStaffPayout()) {
+            $months = array_values(array_unique(array_column($rows, 'month')));
+            foreach ($months as $ym) {
+                $batch = SettlementPayoutBatch::query()->monthly()->where('month', $ym)
+                    ->whereIn('status', [SettlementPayoutBatch::STATUS_PENDING, SettlementPayoutBatch::STATUS_APPROVED])->orderByDesc('id')->first();
+                if (! $batch) {
+                    continue;
+                }
+                $bd = $batch->status === SettlementPayoutBatch::STATUS_PENDING ? BatchPayoutBreakdown::forBatch($batch) : $batch->breakdown_snapshot;
+                $people = collect(is_array($bd) ? ($bd['people'] ?? []) : [])->keyBy(fn ($p) => (int) ($p['salesman_id'] ?? 0));
+                $salesmen = Salesman::with('user')->whereIn('id', $people->keys()->filter()->all())->get()->keyBy('id');
+                foreach ($people as $id => $p) {
+                    $sm = $salesmen[$id] ?? null;
+                    if (! $sm || ! $u->canSeePayrollOf($sm) || ($name !== '' && ! str_contains((string) $sm->name, $name))) {
+                        continue;
+                    }
+                    $idx = null;
+                    foreach ($rows as $i => $r) {
+                        if ($r['month'] === $ym && $r['_id'] === $id) {
+                            $idx = $i;
+                            break;
+                        }
+                    }
+                    if ($idx === null) {
+                        $rows[] = ['_id' => $id, 'month' => $ym, 'salesman' => (string) $sm->name, 'type' => (string) ($p['type_label'] ?? $sm->type_label ?? '-'),
+                            'settlement_count' => 0, 'payout_krw' => 0, 'paid_count' => 0, 'held_by_unpaid_count' => 0];
+                        $idx = array_key_last($rows);
+                    }
+                    $rows[$idx]['payroll_krw'] = isset($p['payroll']) ? (int) $p['payroll'] : null;
+                    $rows[$idx]['monthly_paid_total_krw'] = (int) ($p['payout'] ?? 0);
+                    $any = true;
+                }
+            }
+        }
+        foreach ($rows as &$r) {
+            unset($r['_id']);
+        }
+
+        return $any;
+    }
+
+    // ───────────────────────── 과거 시점 값(그날의 숫자 기록) ─────────────────────────
+
+    /** 회사 전체 숫자라 **전체 범위를 보는 사람**에게만(담당 범위가 있는 관리 · 영업은 제외). 미수 · 미지급은 채권관리를 보는 사람만. */
+    public function canSeeHistory(User $u, string $topic = 'stock'): bool
+    {
+        return $u->canAccessErp() && $u->aiScopeSalesmanIds() === null && ($topic !== 'receivable' || $u->canViewReceivables());
+    }
+
+    public function history(User $u, ?string $topic = null, ?int $months = null): array
+    {
+        $topic = isset(DailyStats::TOPICS[$topic ?? '']) ? $topic : 'stock';
+        if (! $this->canSeeHistory($u, $topic)) {
+            return ['error' => '과거 추이를 볼 권한이 없습니다(회사 전체 숫자라 전체 범위를 보는 계정만 — 미수 · 미지급은 채권관리를 보는 사람만 봅니다).'];
+        }
+        $given = $months !== null;
+        $months = max(1, min(12, $months ?? AnalysisQueries::DEFAULT_MONTHS));
+        $to = now()->toDateString();
+        $from = CarbonImmutable::parse($to)->subMonths($months)->toDateString();
+        $s = DailyStats::series($topic, $from, $to);
+        $cols = [['date', '날짜', 'date']];
+        foreach ($s['metrics'] as $key => $label) {
+            $cols[] = [$key, $label, 'num'];
+        }
+
+        return [
+            'topic' => ['stock' => '재고', 'receivable' => '미수 · 매입 미지급', 'progress' => '진행 단계별 대수'][$topic],
+            'period' => $from.' ~ '.$to,
+            'period_note' => $given ? '최근 '.$months.'개월' : '기간을 말하지 않아 기본값인 최근 '.AnalysisQueries::DEFAULT_MONTHS.'개월로 조회했습니다 — 사용자에게 이 점을 알리고, 다른 기간이 필요하면 말해 달라고 안내하세요.',
+            'recorded_since' => $s['first_recorded'],
+            'basis' => '매일 새벽(05:30)에 그날의 숫자를 한 번 적어 둔 기록입니다(회사 전체). 기록을 시작한 날(recorded_since)보다 앞선 날짜의 값은 없습니다 — 없는 날짜를 추정해 채우지 마세요. 재고 = 재고관리 화면, 미수 · 미지급 = 업무 대시보드 재무 뷰, 진행 단계 = 업무 대시보드 진행 단계 줄과 같은 기준입니다. 35일을 넘는 기간은 7일 간격으로 줍니다. 판매 · 매입 · 정산처럼 날짜가 있는 거래의 과거는 이 도구가 아니라 sales_monthly · sales_payment_analysis 등으로 봅니다.',
+            'columns' => $s['metrics'],
+            'rows' => $s['rows'],
+            'note' => $s['rows'] === [] ? ($s['first_recorded'] === null ? '아직 기록이 없습니다 — 기록은 배포 다음 날 새벽부터 쌓입니다.' : '이 기간에는 기록이 없습니다(기록 시작일 '.$s['first_recorded'].').') : null,
+            'how_to_compare' => '특정 날짜의 값은 그 날짜(없으면 가장 가까운 앞 날짜) 줄로 답하고, 추이 · 증감률은 rows 의 값으로 직접 계산해 표로 보여 주세요.',
+            'excel' => ExcelSpec::sheet('과거추이', '과거추이', 'rows', $cols),
         ];
     }
 

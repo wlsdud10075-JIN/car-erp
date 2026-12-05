@@ -1,5 +1,6 @@
 <?php
 
+use App\Models\AiConnectorCall;
 use App\Models\OpsMark;
 use App\Models\ScheduledTaskRun;
 use App\Models\TelegramMessage;
@@ -74,6 +75,10 @@ Schedule::command('alimtalk:retry-failed')->everyFiveMinutes()->withoutOverlappi
 Schedule::command('exchange:snapshot-daily')->dailyAt('00:30')->withoutOverlapping();
 // 📅 보류가 풀려 마감된 달에 남은 정산을 열린 달로 (jin 2026-11-20) — 저장 계기가 안 울린 경로 보정.
 Schedule::command('settlements:reanchor-closed-month --apply')->dailyAt('05:20')->withoutOverlapping();
+// 📅 그날의 재고 · 미수 · 진행 단계 숫자 기록(2026-12-05) — 미수는 캐시 칸을 더하므로 05:00 재계산 뒤에 적는다. 보는 곳 = AI 커넥터 history_trend.
+Schedule::command('stats:snapshot-daily')->dailyAt('05:30')->withoutOverlapping();
+// 🤖 AI 커넥터 토큰 정리(2026-12-05) — 끊긴 · 만료 7일 지난 토큰만. 살아 있는 갱신 토큰이 달린 줄은 Passport 가 남긴다(연결이 끊기지 않는다).
+Schedule::command('passport:purge', ['--revoked' => true, '--expired' => true])->weeklyOn(0, '04:40')->withoutOverlapping();
 Schedule::command('exchange:snapshot-daily')->dailyAt('09:00')->withoutOverlapping();
 
 // 시스템 점검 요약 → 시스템관리자 텔레그램 1통 (jin 2026-09-11, SKILLS §8 #88 후속).
@@ -90,4 +95,4 @@ Schedule::command('system:health-check')->dailyAt('08:00')->withoutOverlapping()
 Schedule::command('assistant:health-check')->everyFiveMinutes()->withoutOverlapping();
 
 // 예약 작업 실행 기록 정리 (jin 2026-11-12 관제센터) — 90일 넘은 줄을 지운다(ScheduledTaskRun::KEEP_DAYS).
-Schedule::command('model:prune', ['--model' => [ScheduledTaskRun::class, OpsMark::class, TelegramMessage::class]])->dailyAt('04:50')->withoutOverlapping();
+Schedule::command('model:prune', ['--model' => [ScheduledTaskRun::class, OpsMark::class, TelegramMessage::class, AiConnectorCall::class]])->dailyAt('04:50')->withoutOverlapping();

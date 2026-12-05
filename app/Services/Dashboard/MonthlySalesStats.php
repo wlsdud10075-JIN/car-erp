@@ -56,7 +56,9 @@ class MonthlySalesStats
             ->where('cancel_status', Vehicle::CANCEL_NONE)   // 매입취소 제외 — 판매실적 오염 방지 (jin 2026-07-18)
             ->select('sale_date', 'sale_price', 'currency', 'exchange_rate')
             ->toBase()
-            ->orderBy('sale_date')
+            // 🩹 2026-12-04 — 판매일만으로 줄을 세우면 같은 날짜의 차가 1,000대 묶음 경계에서 겹치거나 빠진다(§8 #92).
+            //    운영 실측 ssancarerp 2026년: 화면 합 107,498,840,503 ↔ 실제 107,454,727,425(4,411만 원 많음). id 를 붙여 순서를 고정한다.
+            ->orderBy('sale_date')->orderBy('id')
             ->chunk(1000, function ($rows) use (&$salesBuckets) {
                 // ⚡ toBase() — 모델 hydration 과 Carbon 캐스팅 없이 월은 문자열에서 자른다(값은 같다).
                 foreach ($rows as $r) {
